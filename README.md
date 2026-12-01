@@ -1,0 +1,91 @@
+# Voxora Live
+
+在本机把声音翻译成字幕。Live 负责采集、分段和显示，识别与翻译由 [Voxora Core](https://github.com/nikumatane/voxora-core) 完成。字幕时间以本次输入的第一个音频样本为零点。使用播放器快进时，这个时钟会继续累计。使用 PotPlayer 原生字幕的场景可查看 [Voxora Pot](https://github.com/nikumatane/voxora-pot)。
+
+| 输入方式 | 环境 | 用法 |
+| --- | --- | --- |
+| 原始 PCM 管道 | macOS、Windows、Linux | `--stdin` |
+| 选定应用 | macOS 13 及以上 | `--app com.apple.Safari` |
+| 整个系统 | macOS 13 及以上 | `--system` |
+| 已有媒体文件，提前生成 SRT | Voxora Core | `voxora-core translate` |
+
+两种 macOS 采集模式均可搭配 `--overlay` 显示浮窗。Windows 原生采集和浮窗尚未接入。
+
+## 本地安装
+
+将 `voxora-core` 和 `voxora-live` 两个仓库放在同一父目录，用 Python 3.12 在 Live 仓库中运行以下命令。
+
+```sh
+uv venv --python 3.12
+uv pip install -e '../voxora-core[inference]' -e .
+source .venv/bin/activate
+voxora-live --help
+```
+
+Windows PowerShell 使用 `.\.venv\Scripts\Activate.ps1` 激活环境。按 Core 文档准备本地模型，可以在每次调用时传入 `--asr` 和 `--mt`，也可以设置环境变量。以下路径需要替换为本机实际路径。
+
+```sh
+export VOXORA_ASR="/models/whisper-small"
+export VOXORA_MT="/models/Hy-MT3-1.8B-Q4_K_M.gguf"
+```
+
+## 先验证管道
+
+若已安装 FFmpeg，可将视频按原速送入 Live。此命令只解码媒体文件，不会打开录屏权限。输入约定为 **16 kHz、单声道、有符号 16 位小端 PCM**，不要传入带头部的 WAV 文件。Windows 请用 cmd.exe 或 PowerShell 7.4 及以上版本运行二进制管道。
+
+```sh
+ffmpeg -nostdin -loglevel error -re -i movie.mkv -vn -ac 1 -ar 16000 -f s16le - | voxora-live --stdin --source auto --target zh --bilingual
+```
+
+标准输出为 UTF-8 JSON Lines，时间单位为毫秒。开启 `--bilingual` 才包含原文。下列数据仅展示格式。
+
+```json
+{"start_ms": 3400, "end_ms": 4260, "target_text": "早上好。", "source_text": "Good morning."}
+```
+
+需要在播放前生成完整字幕时，直接交给 Core 更合适。这样能保留文件时间轴，也不用按实时速率读取。
+
+```sh
+voxora-core translate movie.mkv --output movie.zh.srt --bilingual
+```
+
+## macOS 采集与悬浮字幕
+
+确保已安装 Xcode 命令行工具。在本仓库根目录编译一次 Swift 辅助程序。使用其他放置位置时可把 `VOXORA_MAC` 设为可执行文件的完整路径。
+
+```sh
+mkdir -p build
+swiftc -O -target "$(uname -m)-apple-macosx13.0" -parse-as-library native/VoxoraMac.swift -o build/voxora-mac
+export VOXORA_MAC="$PWD/build/voxora-mac"
+```
+
+优先选择要听的应用，以免把其他应用的会议、音乐或通知混入字幕。应用必须已启动。下面的命令只选中 Safari，传入的标识符找不到时会报错退出。
+
+```sh
+voxora-live --app com.apple.Safari --target zh --overlay --bilingual
+```
+
+若需要处理所有应用混合后的声音，可显式使用以下命令。
+
+```sh
+voxora-live --system --target zh --overlay
+```
+
+- 首次使用 ScreenCaptureKit 时，macOS 可能要求授予屏幕与系统音频录制权限。辅助程序只订阅系统音频输出，不读取麦克风或保存视频帧。受保护媒体可能无声。
+- 浮窗位于主屏幕下方，鼠标可穿透。每段推理完成时更新，闲置 5 秒后隐藏。按 Ctrl+C 结束。
+- 原始音频仅在内存中处理。终端会显示字幕，使用重定向保存输出时请留意字幕内容的隐私。
+
+## 延迟与边界
+
+以 20 毫秒为一帧，根据音量切分。静音持续 400 毫秒或片段达到 5 秒即开始推理。保留开头前 160 毫秒，减少吞掉首音的情况。默认 RMS 阈值为 180，音量小导致漏句可降低 `--threshold`。背景音乐可能影响切分，连续长句可能截断。实际显示延迟还包含模型推理时间。
+
+- `--stdin` 按顺序处理所有片段。推理赶不上输入速度时，管道会等待。
+- `--app` 和 `--system` 最多保留两个待处理片段。新片段到来且队列已满时丢弃最早的待处理片段，向标准错误报告其时间，并保留后续片段原始时间戳。
+
+## 开发验证
+
+```sh
+PYTHONPATH=../voxora-core/src:src python3.12 -m unittest discover -s tests -v
+```
+
+单测覆盖语音分段、静音跳过、长句、尾部刷新、异常输入、实时积压、双语输出。Swift 辅助程序已做编译检查。目标机器上的录制授权、实际音频捕获、全屏浮窗和长时运行仍需实测。
