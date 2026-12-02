@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.egg-info/
+dist/
+build/
+*.pyc
+*.pcm
+*.wav
+*.srt
+*.gguf
+.DS_Store
+.env
