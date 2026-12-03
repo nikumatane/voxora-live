@@ -114,6 +114,7 @@ struct VoxoraMac {
                 do {
                     let sink = AudioSink()
                     let stream = try await beginCapture(bundle: args.count == 3 ? args[2] : nil, sink: sink)
+                    FileHandle.standardError.write(Data("voxora-mac: capture ready. Press Control-C to stop.\n".utf8))
                     // The CLI owns this process. EOF on its control pipe stops capture.
                     await Task.detached { while readLine() != nil {} }.value
                     try await stream.stopCapture()
