@@ -7,7 +7,7 @@ import subprocess
 import sys
 from contextlib import ExitStack, contextmanager
 
-from .stream import latest, segments
+from .stream import latest, segments, speech_level
 
 
 @contextmanager
@@ -31,7 +31,7 @@ def helper(*args):
 def render(pipeline, phrases, *, bilingual, overlay=None):
     for offset, pcm in phrases:
         lines = []
-        for cue in pipeline.transcribe_pcm(pcm, offset):
+        for cue in pipeline.transcribe_pcm(speech_level(pcm), offset):
             data = {
                 "start_ms": cue.start_ms,
                 "end_ms": cue.end_ms,

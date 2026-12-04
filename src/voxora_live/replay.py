@@ -9,7 +9,14 @@ import wave
 
 from voxora_core.cli import add_model_args, build_pipeline
 
-from voxora_live.stream import BYTES_PER_MS, FRAME_BYTES, _audible, latest, segments
+from voxora_live.stream import (
+    BYTES_PER_MS,
+    FRAME_BYTES,
+    _audible,
+    latest,
+    segments,
+    speech_level,
+)
 
 
 class PacedWave:
@@ -42,7 +49,7 @@ def measure(session, reader, threshold):
     delays = []
     for offset, pcm in latest(segments(reader, threshold)):
         start = time.monotonic()
-        cues = list(session.transcribe_pcm(pcm, offset))
+        cues = list(session.transcribe_pcm(speech_level(pcm), offset))
         now = time.monotonic()
         end = offset + voice_end(pcm, threshold)
         delay = round((now - reader.start) * 1000) - end

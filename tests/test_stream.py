@@ -6,7 +6,7 @@ from threading import Event
 from types import SimpleNamespace
 
 from voxora_live.cli import render
-from voxora_live.stream import latest, segments
+from voxora_live.stream import latest, segments, speech_level
 
 
 def pcm(ms, value=0):
@@ -27,10 +27,24 @@ class SegmentTests(unittest.TestCase):
         self.assertEqual(
             result,
             [
-                (840, pcm(160) + first + pcm(400)),
-                (2440, pcm(160) + second),
+                (600, pcm(400) + first + pcm(400)),
+                (2200, pcm(400) + second),
             ],
         )
+
+    def test_soft_onset_and_five_second_speech_budget(self):
+        beginning = pcm(60, 100) + pcm(240)
+        voice = pcm(5000, 300)
+        self.assertEqual(
+            self.split(pcm(700) + beginning + voice),
+            [(600, pcm(100) + beginning + voice)],
+        )
+
+    def test_gain_is_bounded_and_preserves_loud_peaks(self):
+        self.assertEqual(speech_level(pcm(10, -500)), pcm(10, -6000))
+        self.assertEqual(speech_level(pcm(10, 4096)), pcm(10, 8192))
+        for peak in [0, -32768, 16000]:
+            self.assertEqual(speech_level(pcm(10, peak)), pcm(10, peak))
 
     def test_long_speech_is_bounded_without_duplication(self):
         raw = pcm(10200, 12000)

@@ -21,9 +21,21 @@ def _audible(frame: bytes, threshold: int) -> bool:
     return sum(x * x for x in samples) >= len(samples) * threshold**2
 
 
+def speech_level(pcm: bytes) -> bytes:
+    """Raise very quiet utterances before ASR, never before the silence gate."""
+    import numpy as np
+
+    samples = np.frombuffer(pcm, dtype="<i2")
+    peak = max(int(samples.max()), -int(samples.min()))
+    if not peak or peak >= 8192:
+        return pcm
+    gain = min(12.0, 8192 / peak)
+    return (samples * gain).astype("<i2").tobytes()
+
+
 def segments(stream: BinaryIO, threshold: int) -> Iterator[tuple[int, bytes]]:
-    """Yield (start_ms, samples) on silence or after five seconds."""
-    pre_roll = deque(maxlen=160 // FRAME_MS)
+    """Keep weak initial syllables without reducing the five-second speech budget."""
+    pre_roll = deque(maxlen=QUIET_FRAMES)
     frames = []
     silence = 0
     position = 0
@@ -36,11 +48,12 @@ def segments(stream: BinaryIO, threshold: int) -> Iterator[tuple[int, bytes]]:
             if not loud:
                 pre_roll.append(frame)
                 continue
+            leading = len(pre_roll)
             frames.extend(pre_roll)
             pre_roll.clear()
         frames.append(frame)
         silence = 0 if loud else silence + 1
-        if silence >= QUIET_FRAMES or len(frames) == MAX_FRAMES:
+        if silence >= QUIET_FRAMES or len(frames) - leading >= MAX_FRAMES:
             pcm = b"".join(frames)
             yield (position - len(pcm)) // BYTES_PER_MS, pcm
             frames.clear()

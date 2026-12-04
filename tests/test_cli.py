@@ -13,7 +13,7 @@ from voxora_live.cli import main
 
 class LiveCLI(unittest.TestCase):
     def setUp(self):
-        self.pcm = bytes(32 * 800) + b"\x00\x10" * 16000
+        self.pcm = bytes(32 * 800) + b"\x00\x20" * 16000
         self.output = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
         self.model = Mock()
         self.model.transcribe_pcm.return_value = [
@@ -29,7 +29,7 @@ class LiveCLI(unittest.TestCase):
         ):
             self.assertEqual(main(["--stdin", "--source", "en", "--target", "zh"]), 0)
         self.assertEqual(build.call_args.args[0].target, "zh")
-        self.model.transcribe_pcm.assert_called_once_with(self.pcm[32 * 640 :], 640)
+        self.model.transcribe_pcm.assert_called_once_with(self.pcm[32 * 400 :], 400)
         self.assertEqual(
             json.loads(self.output.buffer.getvalue()),
             {"start_ms": 800, "end_ms": 1800, "target_text": "请开门。"},
