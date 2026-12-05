@@ -1,0 +1,54 @@
+import AppKit
+import SwiftUI
+
+@main
+@MainActor
+final class VoxoraLive: NSObject, NSApplicationDelegate {
+    private let session = LiveSession()
+    private let options = LiveOptions()
+    private var window: NSWindow!
+
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = VoxoraLive()
+        app.setActivationPolicy(.regular)
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let menu = NSMenu()
+        let app = NSMenu()
+        app.addItem(withTitle: "隐藏 Voxora Live", action: #selector(NSApp.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "退出 Voxora Live", action: #selector(NSApp.terminate(_:)), keyEquivalent: "q")
+        let edit = NSMenu(title: "编辑")
+        edit.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let windows = NSMenu(title: "窗口")
+        windows.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle: "关闭", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        for submenu in [app, edit, windows] {
+            menu.addItem(withTitle: submenu.title, action: nil, keyEquivalent: "").submenu = submenu
+        }
+        NSApp.mainMenu = menu
+        NSApp.windowsMenu = windows
+
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 570, height: 625),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+        window.title = "Voxora Live"
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: LiveControl(options: options, session: session))
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        session.shutdown()
+    }
+}

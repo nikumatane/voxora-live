@@ -29,7 +29,25 @@ export VOXORA_ASR="/models/whisper-small"
 export VOXORA_MT="/models/Hy-MT3-1.8B-Q4_K_M.gguf"
 ```
 
-## 先验证管道
+## Mac 控制窗口
+
+在 Apple Silicon Mac（macOS 13 或更新版本）安装 Xcode 命令行工具，完成上面的本地安装并设置两个模型路径。在仓库根目录执行以下命令。
+
+```sh
+native/build-macos.sh
+open "build/Voxora Live.app"
+```
+
+构建脚本默认使用本仓库的 `.venv/bin/voxora-live`，也可用 `VOXORA_LIVE` 指定其他环境的可执行文件。脚本编译 SwiftUI 窗口和音频助手，在本机临时签名，将引擎与模型的绝对路径写入应用包。移动模型或虚拟环境后需要重新构建。不要把这个本机应用包当作独立安装包分发。
+
+1. 打开播放器或浏览器，从「音频来源」中选择一个正在运行的应用。列表按应用区分，同一浏览器里多个标签页的声音可能混在一起。
+2. 原声可选自动识别、简体中文、英语、日语、韩语。目标语言可选其中的四种语言，默认简体中文。双语字幕同时显示原文和译文。关闭「悬浮字幕」后只在控制窗口显示。「低音量模式」使用阈值 45，背景噪声较大时可关掉，恢复阈值 180。
+3. 点击「开始翻译」，等底部出现「正在监听所选应用」再播放。首次使用时按 macOS 提示允许屏幕与系统音频录制。窗口使用 Whisper 的实验性 MPS 后端和上一句翻译上下文。
+4. 点击「停止翻译」后可换应用或语言，快捷键为 ⌘↩。预览保留最近 50 条，可选中文字复制或清空。下一次启动翻译时重置预览。退出来源应用或关闭控制窗口会停止采集。
+
+打开窗口时不启动采集。窗口不写入音频和字幕文件。需要按媒体时间轴提前生成 SRT 时使用 Core。
+
+## 终端管道
 
 若已安装 FFmpeg，可将视频按原速送入 Live。此命令只解码媒体文件，不会打开录屏权限。输入约定为 **16 kHz、单声道、有符号 16 位小端 PCM**，不要传入带头部的 WAV 文件。Windows 请用 cmd.exe 或 PowerShell 7.4 及以上版本运行二进制管道。
 
@@ -102,6 +120,14 @@ python -m voxora_live.replay sample.wav --asr-device mps --context
 
 ```sh
 PYTHONPATH=../voxora-core/src:src python3.12 -m unittest discover -s tests -v
+```
+
+在 Mac 上还可用模拟引擎验证窗口的字幕收发、错误提示、停止和关闭，不需要模型或录制权限。
+
+```sh
+mkdir -p build
+swiftc -parse-as-library native/LiveSession.swift native/tests/LiveSessionTests.swift -o build/test-session
+build/test-session
 ```
 
 单测覆盖语音分段、静音跳过、长句、尾部刷新、异常输入、实时积压、双语输出。已在 Apple Silicon 上用独立测试应用播放低音量合成样音，验证了指定应用采集、英日混合转中文、浮窗更新及自动隐藏。全屏覆盖、多人对话和长期运行仍需更多验证。
