@@ -51,7 +51,13 @@ def render(pipeline, phrases, *, bilingual, overlay=None):
 
 
 def main(argv=None):
+    from voxora_core import models
     from voxora_core.cli import add_model_args, build_pipeline
+
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] == "models":
+        return models.main(argv[1:])
 
     parser = argparse.ArgumentParser(
         description="Translate 16 kHz mono signed PCM (s16le) to JSON Lines."
@@ -81,6 +87,10 @@ def main(argv=None):
         )
     try:
         sys.stdout.reconfigure(encoding="utf-8")
+        if args.asr is None or args.mt is None:
+            asr, mt = models.selected_paths("live")
+            args.asr = args.asr or asr
+            args.mt = args.mt or mt
         pipeline = build_pipeline(args)
         with ExitStack() as stack:
             panel = stack.enter_context(helper("overlay")) if args.overlay else None

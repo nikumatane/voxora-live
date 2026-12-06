@@ -2,8 +2,11 @@
 
 import io
 import json
+import os
 import unittest
 from contextlib import nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -13,6 +16,10 @@ from voxora_live.cli import main
 
 class LiveCLI(unittest.TestCase):
     def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())) / "本地 models"
+        self.enterContext(
+            patch.dict(os.environ, VOXORA_MODELS=str(self.root), clear=True)
+        )
         self.pcm = bytes(32 * 800) + b"\x00\x20" * 16000
         self.output = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
         self.model = Mock()
@@ -29,11 +36,58 @@ class LiveCLI(unittest.TestCase):
         ):
             self.assertEqual(main(["--stdin", "--source", "en", "--target", "zh"]), 0)
         self.assertEqual(build.call_args.args[0].target, "zh")
+        self.assertEqual(build.call_args.args[0].asr, self.root / "whisper-small")
+        self.assertEqual(
+            build.call_args.args[0].mt, self.root / "Hy-MT3-1.8B-Q4_K_M.gguf"
+        )
         self.model.transcribe_pcm.assert_called_once_with(self.pcm[32 * 400 :], 400)
         self.assertEqual(
             json.loads(self.output.buffer.getvalue()),
             {"start_ms": 800, "end_ms": 1800, "target_text": "请开门。"},
         )
+
+    def test_model_list_uses_shared_directory_without_inference(self):
+        out = io.StringIO()
+        with (
+            patch("sys.argv", ["voxora-live", "models", "list"]),
+            patch("sys.stdout", out),
+            patch("voxora_core.cli.build_pipeline") as build,
+        ):
+            self.assertEqual(main(), 0)
+        state = json.loads(out.getvalue())
+        self.assertEqual(state["directory"], str(self.root))
+        self.assertEqual(state["selected"], "small")
+        self.assertFalse(self.root.exists())
+        build.assert_not_called()
+
+    def test_install_and_select_forward_arguments_and_status(self):
+        with patch("voxora_core.models.main", return_value=130) as command:
+            for action in ("install", "select"):
+                args = [action, "--profile", "base", "--client", "live"]
+                self.assertEqual(main(["models", *args]), 130)
+                command.assert_called_with(args)
+
+    def test_explicit_paths_override_environment_then_live_selection(self):
+        with (
+            patch.dict(os.environ, VOXORA_ASR="env-asr"),
+            patch("voxora_core.cli.build_pipeline", return_value=self.model) as build,
+            patch(
+                "voxora_core.models.selected_paths",
+                return_value=(Path("base"), Path("shared.gguf")),
+            ) as selected,
+            patch("sys.stdin", io.TextIOWrapper(io.BytesIO())),
+            patch("sys.stdout", self.output),
+        ):
+            self.assertEqual(main(["--stdin"]), 0)
+            args = build.call_args.args[0]
+            self.assertEqual(
+                (args.asr, args.mt), (Path("env-asr"), Path("shared.gguf"))
+            )
+            os.environ["VOXORA_MT"] = "env.gguf"
+            self.assertEqual(main(["--stdin", "--asr", "custom"]), 0)
+            args = build.call_args.args[0]
+            self.assertEqual((args.asr, args.mt), (Path("custom"), Path("env.gguf")))
+            selected.assert_called_once_with("live")
 
     def test_capture_routes_only_selected_bundle(self):
         capture = SimpleNamespace(stdout=io.BytesIO(self.pcm), wait=lambda: 0)
