@@ -6,6 +6,7 @@ import SwiftUI
 final class VoxoraLive: NSObject, NSApplicationDelegate {
     private let session = LiveSession()
     private let options = LiveOptions()
+    private let models = ModelStore()
     private var window: NSWindow!
 
     static func main() {
@@ -40,7 +41,7 @@ final class VoxoraLive: NSObject, NSApplicationDelegate {
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: LiveControl(options: options, session: session))
+        window.contentView = NSHostingView(rootView: LiveControl(options: options, session: session, models: models))
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -49,6 +50,7 @@ final class VoxoraLive: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
+        models.cancel()
         session.shutdown()
     }
 }

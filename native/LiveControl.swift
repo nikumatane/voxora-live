@@ -40,6 +40,9 @@ final class LiveOptions: ObservableObject {
 struct LiveControl: View {
     @ObservedObject var options: LiveOptions
     @ObservedObject var session: LiveSession
+    @ObservedObject var models: ModelStore
+    @State private var showModels = false
+    private var installed: Bool { models.catalog?.current != nil }
     private let languages = [("zh", "简体中文"), ("en", "英语"), ("ja", "日语"), ("ko", "韩语")]
     private let workspace = NSWorkspace.shared.notificationCenter
     private var active: Bool {
@@ -58,6 +61,14 @@ struct LiveControl: View {
                 }
                 Spacer()
                 Button {
+                    showModels = true
+                } label: {
+                    Label(models.catalog?.current?.name ?? "模型设置", systemImage: "shippingbox")
+                        .lineLimit(1)
+                }
+                .disabled(active || models.busy)
+                .help("选择或下载本地模型")
+                Button {
                     if active { session.stop() } else { options.start(session) }
                 } label: {
                     Label(active ? "停止翻译" : "开始翻译", systemImage: active ? "stop.fill" : "play.fill")
@@ -67,7 +78,7 @@ struct LiveControl: View {
                 .tint(active ? .red : .indigo)
                 .controlSize(.large)
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(options.selection.isEmpty || session.phase == .stopping)
+                .disabled(session.phase == .stopping || (!active && (options.selection.isEmpty || !installed || models.busy)))
             }
 
             settings.disabled(active)
@@ -79,7 +90,11 @@ struct LiveControl: View {
         .background(Color(nsColor: .underPageBackgroundColor).opacity(0.45).ignoresSafeArea())
         .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
         .tint(.indigo)
-        .onAppear { options.refresh(session) }
+        .onAppear {
+            options.refresh(session)
+            models.refresh()
+        }
+        .sheet(isPresented: $showModels) { ModelSettings(store: models) }
         .onReceive(workspace.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in
             options.refresh(session)
         }
@@ -197,7 +212,9 @@ struct LiveControl: View {
                 Circle().fill(session.phase == .failed ? Color.red : (active ? .green : .secondary))
                     .frame(width: 8, height: 8)
             }
-            let ready = options.selection.isEmpty ? "请选择音频来源" : "就绪，点击开始翻译"
+            let prompt = options.selection.isEmpty ? "请选择音频来源" : "就绪，点击开始翻译"
+            let ready = models.busy ? models.message :
+                (installed ? prompt : "请打开「模型设置」选择并下载模型")
             let text = session.phase == .idle ? ready : session.message
             Text(text).lineLimit(2).help(text).textSelection(.enabled)
             Spacer()

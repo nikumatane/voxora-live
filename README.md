@@ -13,7 +13,7 @@
 
 ## 本地安装
 
-将 `voxora-core` 和 `voxora-live` 两个仓库放在同一父目录，用 Python 3.12 在 Live 仓库中运行以下命令。
+将最新的 `voxora-core` 和 `voxora-live` 两个仓库放在同一父目录，用 Python 3.12 在 Live 仓库中运行以下命令。
 
 ```sh
 uv venv --python 3.12
@@ -22,23 +22,33 @@ source .venv/bin/activate
 voxora-live --help
 ```
 
-Windows PowerShell 使用 `.\.venv\Scripts\Activate.ps1` 激活环境。按 Core 文档准备本地模型，可以在每次调用时传入 `--asr` 和 `--mt`，也可以设置环境变量。以下路径需要替换为本机实际路径。
-
-```sh
-export VOXORA_ASR="/models/whisper-small"
-export VOXORA_MT="/models/Hy-MT3-1.8B-Q4_K_M.gguf"
-```
+Windows PowerShell 使用 `.\.venv\Scripts\Activate.ps1` 激活环境。Mac 版可以在窗口内下载模型，构建时不要求已安装权重。
 
 ## Mac 控制窗口
 
-在 Apple Silicon Mac（macOS 13 或更新版本）安装 Xcode 命令行工具，完成上面的本地安装并设置两个模型路径。在仓库根目录执行以下命令。
+在 Apple Silicon Mac（macOS 13 或更新版本）安装 Xcode 命令行工具，完成上面的本地安装。在仓库根目录执行以下命令。
 
 ```sh
 native/build-macos.sh
 open "build/Voxora Live.app"
 ```
 
-构建脚本默认使用本仓库的 `.venv/bin/voxora-live`，也可用 `VOXORA_LIVE` 指定其他环境的可执行文件。脚本编译 SwiftUI 窗口和音频助手，在本机临时签名，将引擎与模型的绝对路径写入应用包。移动模型或虚拟环境后需要重新构建。不要把这个本机应用包当作独立安装包分发。
+构建脚本编译并在本机临时签名，默认使用本仓库的 `.venv/bin/voxora-live`，也可用 `VOXORA_LIVE` 指定其他环境的可执行文件。虚拟环境的路径会写入应用包，移动环境后需要重新构建。应用仍依赖本机的 Python 环境。
+
+### 在窗口中选择和下载模型
+
+首次打开点「模型设置」。已安装时，入口显示当前识别模型的名称。停止翻译后可以切换。
+
+| 方案 | 首次下载合计 | 已有翻译模型时需另装 |
+|---|---:|---:|
+| Whisper Base · 轻量 | 1.50 GB | 148 MB |
+| Whisper Small · 默认 | 1.83 GB | 486 MB |
+
+两种方案均包含 Hy-MT3 1.8B Q4_K_M。面板显示本机缺少的文件大小。选择 Hugging Face 或 ModelScope，点击「下载并启用」。已安装时可直接「校验并启用」。完成 SHA-256 校验才切换，取消或下载失败时可重试。已完成的文件会复用，未完成的单个文件从头下载。损坏的文件不会被覆盖，需先移走报错文件。
+
+默认保存在 `~/Library/Application Support/Voxora/models`。如已有 Core 的标准目录，可在构建前指定 `VOXORA_MODELS`，例如 `VOXORA_MODELS="$PWD/../voxora-core/models" native/build-macos.sh`。Live 和 Pot 指向同一目录时可以共享文件，各自记住模型。GUI 始终使用面板设置，终端还支持自定义路径。
+
+### 开始翻译
 
 1. 打开播放器或浏览器，从「音频来源」中选择一个正在运行的应用。列表按应用区分，同一浏览器里多个标签页的声音可能混在一起。
 2. 原声可选自动识别、简体中文、英语、日语、韩语。目标语言可选其中的四种语言，默认简体中文。双语字幕同时显示原文和译文。关闭「悬浮字幕」后只在控制窗口显示。「低音量模式」使用阈值 45，背景噪声较大时可关掉，恢复阈值 180。
@@ -48,6 +58,15 @@ open "build/Voxora Live.app"
 打开窗口时不启动采集。窗口不写入音频和字幕文件。需要按媒体时间轴提前生成 SRT 时使用 Core。
 
 ## 终端管道
+
+可执行 `voxora-live models list` 查看本地状态。命令行示例如下，安装和选择是分开的操作。只有 install 联网。
+
+```sh
+voxora-live models install --profile small --host modelscope
+voxora-live models select --profile small
+```
+
+终端推理依次使用显式 `--asr` 和 `--mt`、对应的 `VOXORA_ASR` 和 `VOXORA_MT` 环境变量、Live 保存的选择。自定义目录请在终端也设置 `VOXORA_MODELS`。
 
 若已安装 FFmpeg，可将视频按原速送入 Live。此命令只解码媒体文件，不会打开录屏权限。输入约定为 **16 kHz、单声道、有符号 16 位小端 PCM**，不要传入带头部的 WAV 文件。Windows 请用 cmd.exe 或 PowerShell 7.4 及以上版本运行二进制管道。
 
@@ -126,8 +145,10 @@ PYTHONPATH=../voxora-core/src:src python3.12 -m unittest discover -s tests -v
 
 ```sh
 mkdir -p build
-swiftc -parse-as-library native/LiveSession.swift native/tests/LiveSessionTests.swift -o build/test-session
+swiftc -parse-as-library native/ModelStore.swift native/LiveSession.swift native/tests/LiveSessionTests.swift -o build/test-session
 build/test-session
+swiftc -parse-as-library native/ModelStore.swift native/tests/ModelStoreTests.swift -o build/test-model-store
+build/test-model-store
 ```
 
-单测覆盖语音分段、静音跳过、长句、尾部刷新、异常输入、实时积压、双语输出。已在 Apple Silicon 上用独立测试应用播放低音量合成样音，验证了指定应用采集、英日混合转中文、浮窗更新及自动隐藏。全屏覆盖、多人对话和长期运行仍需更多验证。
+单测覆盖语音分段、静音跳过、长句、尾部刷新、异常输入、实时积压、双语输出。已在 Apple Silicon 上用独立测试应用播放低音量合成样音，验证了指定应用采集、英日混合转中文、浮窗更新及自动隐藏。在原生 macOS 全屏 AVPlayer 测试中，窗口层级检查确认字幕覆盖视频。持续配乐会使分段频繁达到 5 秒上限，造成句中截断和延迟上升。其他播放器、浏览器全屏和长期运行仍需更多验证。

@@ -34,12 +34,7 @@ final class LiveSession: ObservableObject {
             message = "请先选择音频来源"
             return
         }
-        var environment = ProcessInfo.processInfo.environment
-        if let settings = Bundle.main.object(forInfoDictionaryKey: "VoxoraPaths") as? [String: String] {
-            environment.merge(settings) { _, bundled in bundled }
-            environment["VOXORA_MAC"] = Bundle.main.url(forAuxiliaryExecutable: "voxora-mac")?.path
-        }
-        environment["HF_HUB_OFFLINE"] = "1"
+        let environment = liveEnvironment()
         guard let executable = environment["VOXORA_LIVE"] else {
             phase = .failed
             message = "缺少本地引擎路径，请重新构建 Voxora Live。"
