@@ -6,6 +6,7 @@ from threading import Event
 from types import SimpleNamespace
 
 from voxora_live.cli import render
+from voxora_live.speech import Phrase, transcribe
 from voxora_live.stream import latest, segments, speech_level
 
 
@@ -65,20 +66,24 @@ class SegmentTests(unittest.TestCase):
         done = Event()
 
         def produce():
-            yield (1000, b"")
+            yield Phrase(1000, pcm(1000), 2000, 2000, "len")
             start.wait(timeout=2)
             for index in (2000, 3000, 4000):
-                yield (index, b"")
+                yield Phrase(index - 100, pcm(1100), index + 1000, index + 1000, "len")
             done.set()
 
         log = io.StringIO()
+        model = SimpleNamespace(transcribe_pcm=lambda *a, **kw: [])
         with redirect_stderr(log):
-            stream = latest(produce())
-            self.assertEqual(next(stream)[0], 1000)
+            stream = transcribe(model, latest(produce()))
+            self.assertEqual(next(stream)[0].offset_ms, 1000)
             start.set()
             self.assertTrue(done.wait(timeout=2))
-            self.assertEqual([t for t, _ in stream], [3000, 4000])
-        self.assertIn("2000 ms", log.getvalue())
+            self.assertEqual(
+                [(p.offset_ms, overlap) for p, overlap, _ in stream],
+                [(2900, 0), (3900, 100)],
+            )
+        self.assertIn("1900 ms", log.getvalue())
 
     def test_capture_error_propagates(self):
         with self.assertRaisesRegex(ValueError, "16-bit"):

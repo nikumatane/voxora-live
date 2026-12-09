@@ -62,7 +62,7 @@ def segments(stream: BinaryIO, threshold: int) -> Iterator[tuple[int, bytes]]:
         yield (position - len(pcm)) // BYTES_PER_MS, pcm
 
 
-def latest(source: Iterator[tuple[int, bytes]]) -> Iterator[tuple[int, bytes]]:
+def latest[T: tuple](source: Iterator[T]) -> Iterator[T]:
     """Drain a live source in parallel and keep at most two pending phrases."""
     queue = deque()
     ready = Condition()
@@ -72,7 +72,7 @@ def latest(source: Iterator[tuple[int, bytes]]) -> Iterator[tuple[int, bytes]]:
             for phrase in source:
                 with ready:
                     if len(queue) == 2:
-                        discarded, _ = queue.popleft()
+                        discarded = queue.popleft()[0]
                         print(
                             f"voxora-live: skipping backlog at {discarded} ms",
                             file=sys.stderr,
