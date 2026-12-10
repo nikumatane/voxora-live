@@ -34,7 +34,9 @@ class LiveCLI(unittest.TestCase):
             patch("sys.stdin", input_stream),
             patch("sys.stdout", self.output),
         ):
-            self.assertEqual(main(["--stdin", "--source", "en", "--target", "zh"]), 0)
+            self.assertEqual(
+                main(["--stdin", "--source", "en", "--target", "zh", "--vad", "rms"]), 0
+            )
         self.assertEqual(build.call_args.args[0].target, "zh")
         self.assertEqual(build.call_args.args[0].asr, self.root / "whisper-small")
         self.assertEqual(
@@ -69,6 +71,7 @@ class LiveCLI(unittest.TestCase):
 
     def test_explicit_paths_override_environment_then_live_selection(self):
         with (
+            patch("voxora_live.speech.SileroVAD"),
             patch.dict(os.environ, VOXORA_ASR="env-asr"),
             patch("voxora_core.cli.build_pipeline", return_value=self.model) as build,
             patch(
@@ -93,6 +96,7 @@ class LiveCLI(unittest.TestCase):
         capture = SimpleNamespace(stdout=io.BytesIO(self.pcm), wait=lambda: 0)
         panel = SimpleNamespace(stdin=io.BytesIO())
         with (
+            patch("voxora_live.speech.SileroVAD", return_value=lambda _: 0.9),
             patch("voxora_core.cli.build_pipeline", return_value=self.model),
             patch(
                 "voxora_live.cli.helper",
@@ -109,6 +113,28 @@ class LiveCLI(unittest.TestCase):
             [("overlay",), ("capture", "test.example")],
         )
         self.assertIn("请开门。", panel.stdin.getvalue().decode())
+        self.assertEqual(
+            self.model.transcribe_pcm.call_args.kwargs, {"live": True, "overlap_ms": 0}
+        )
+
+    def test_default_overlap_and_opt_out_on_continuous_speech(self):
+        for extra, overlap in [([], 960), (["--overlap-ms", "0"], 0)]:
+            raw = b"\x00\x20" * 16000 * 6
+            self.model.reset_mock()
+            with (
+                self.subTest(overlap=overlap),
+                patch("voxora_live.speech.SileroVAD", return_value=lambda _: 0.9),
+                patch("voxora_core.cli.build_pipeline", return_value=self.model),
+                patch("sys.stdin", io.TextIOWrapper(io.BytesIO(raw))),
+                patch("sys.stdout", self.output),
+            ):
+                self.assertEqual(main(["--stdin", *extra]), 0)
+            first, second = self.model.transcribe_pcm.call_args_list
+            self.assertEqual(first.kwargs, {"live": True, "overlap_ms": 0})
+            self.assertEqual(
+                second.args, (raw[(4992 - overlap) * 32 :], 4992 - overlap)
+            )
+            self.assertEqual(second.kwargs, {"live": True, "overlap_ms": overlap})
 
     def test_rejects_ambiguous_capture_before_loading_models(self):
         with (

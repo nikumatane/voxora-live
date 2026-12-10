@@ -7,15 +7,13 @@ import sys
 import time
 import wave
 
-from voxora_core.cli import add_model_args, build_pipeline
-
+from voxora_live.cli import build_session, parse_options
+from voxora_live.speech import DEFAULT_OVERLAP_MS, Phrase, split, transcribe
 from voxora_live.stream import (
     BYTES_PER_MS,
     FRAME_BYTES,
     _audible,
     latest,
-    segments,
-    speech_level,
 )
 
 
@@ -45,13 +43,19 @@ def voice_end(pcm, threshold):
     raise ValueError("expected an audible phrase")
 
 
-def measure(session, reader, threshold):
+def measure(session, reader, threshold, vad="silero", overlap_ms=DEFAULT_OVERLAP_MS):
     delays = []
-    for offset, pcm in latest(segments(reader, threshold)):
+    source = split(reader, threshold, vad, overlap_ms)
+    for item, shared, pending in transcribe(session, latest(source)):
+        offset, pcm = item[:2]
         start = time.monotonic()
-        cues = list(session.transcribe_pcm(speech_level(pcm), offset))
+        cues = list(pending)
         now = time.monotonic()
-        end = offset + voice_end(pcm, threshold)
+        end = (
+            item.voice_end_ms
+            if isinstance(item, Phrase)
+            else offset + voice_end(pcm, threshold)
+        )
         delay = round((now - reader.start) * 1000) - end
         if cues:
             delays.append(delay)
@@ -59,6 +63,8 @@ def measure(session, reader, threshold):
             json.dumps(
                 {
                     "offset_ms": offset,
+                    "reason": item.reason if isinstance(item, Phrase) else "rms",
+                    "overlap_ms": shared,
                     "voice_end_ms": end,
                     "compute_ms": round((now - start) * 1000),
                     "delay_ms": delay if cues else None,
@@ -78,15 +84,11 @@ def measure(session, reader, threshold):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wav")
-    parser.add_argument("--threshold", type=int, default=180)
-    add_model_args(parser)
-    args = parser.parse_args()
-    if not 1 <= args.threshold <= 32767:
-        parser.error("invalid silence threshold")
+    args = parse_options(parser)
     try:
         with wave.open(args.wav, "rb") as wav:
-            session = build_pipeline(args)
-            measure(session, PacedWave(wav), args.threshold)
+            session = build_session(args)
+            measure(session, PacedWave(wav), args.threshold, args.vad, args.overlap_ms)
     except (OSError, RuntimeError, ValueError, wave.Error) as exc:
         parser.exit(1, f"replay: {exc}\n")
 

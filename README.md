@@ -116,21 +116,30 @@ voxora-live --system --target zh --overlay
 
 ## 不录音也能复测延迟
 
-提供一段 16 kHz 单声道 PCM16 WAV，程序按原速向 Live 的分段、队列和推理模块送入样本。不会播放声音或申请录制权限。先按上文设置两个模型路径。
+提供一段 16 kHz 单声道 PCM16 WAV，程序按原速向 Live 的分段、队列和推理模块送入样本。不会播放声音或申请录制权限。默认使用 Live 选中的模型。对照时保持音量、语言和模型相同。
 
 ```sh
-python -m voxora_live.replay sample.wav --asr-device mps --context
+python -m voxora_live.replay sample.wav --asr-device mps --source ja --context --threshold 45 --vad rms
+python -m voxora_live.replay sample.wav --asr-device mps --source ja --context --threshold 45 --overlap-ms 0
+python -m voxora_live.replay sample.wav --asr-device mps --source ja --context --threshold 45
 ```
 
 标准输出为每段的 JSON 数据，不包含语音文本。标准错误汇总有字幕的片段数、延迟中位数和最大值。模型装载结束后开始计时。
 
-- `voice_end_ms` 记录最后一帧超过音量阈值的时间。背景音乐和连续说话可能影响这一估计。
+- `voice_end_ms` 记录 Silero 检测到的最后一帧人声结束时间，旧版 RMS 模式用最后超过音量门限的帧。两者估算的句尾可能不同。比较观看延迟时应独立标注相同发言的句尾，并匹配对应的字幕。
+- `reason` 为停顿（pause）、到达时长上限（len）、输入结束（eof）或旧版分段（rms）。`overlap_ms` 为与上一段实际共享的音频长度。
 - `compute_ms` 为整段的模型处理时间。`delay_ms` 从最后一个有声帧到该段全部字幕生成完成，计入静音等待和排队，不包含系统采集或屏幕绘制时间。
 - `cues` 为该段生成的字幕条数。没有输出的片段延迟为 null。队列积压丢段会单独警告，需一起检查。
 
 ## 延迟与边界
 
-以 20 毫秒为一帧，根据音量切分。静音持续 400 毫秒或片段达到 5 秒即开始推理。开头额外保留最多 400 毫秒，不占 5 秒的说话时间。通过音量门限后，弱音片段在送入识别前会适度放大，最多 12 倍。默认 RMS 阈值为 180，音量小导致漏句时可尝试 `--threshold 45`。背景音乐可能影响切分，连续长句可能截断。实际显示延迟还包含模型推理时间。
+Mac 控制窗口、终端和回放工具默认启用流式 Silero VAD。请同时更新 Core 和 Live。检测器在 CPU 上使用 faster-whisper 自带的模型，无需额外下载。每 32 毫秒检测一次人声，保留最多 320 毫秒的开头音频。独立短句等待约 640 毫秒停顿，较长的句子缩短到 256 或 160 毫秒。连续讲话约 5 秒会强制切分。
+
+强制切分后，紧接着的下一段会带上前一段末尾最多 960 毫秒的音频。Core 在翻译前用原文和词级时间戳去掉已覆盖的重复开头。长停顿后不再复用。发音相近、识别结果变化和翻译补全仍会造成错词或重复。
+
+- `--overlap-ms 0` 仅启用 Silero，关闭重叠和去重。可调范围为 0–1500 毫秒。
+- `--vad rms` 恢复按音量分段，使用 20 毫秒帧和 400 毫秒静音，关闭跨段重叠。持续配乐可能使其频繁达到 5 秒上限。
+- `--threshold` 默认 180。Silero 模式仅用它检查人声起点。音量小导致漏句时可尝试 `--threshold 45`。低电平片段在识别前最多放大 12 倍。
 
 - `--stdin` 按顺序处理所有片段。推理赶不上输入速度时，管道会等待。
 - `--app` 和 `--system` 最多保留两个待处理片段。新片段到来且队列已满时丢弃最早的待处理片段，向标准错误报告其时间，并保留后续片段原始时间戳。
@@ -151,4 +160,4 @@ swiftc -parse-as-library native/ModelStore.swift native/tests/ModelStoreTests.sw
 build/test-model-store
 ```
 
-单测覆盖语音分段、静音跳过、长句、尾部刷新、异常输入、实时积压、双语输出。已在 Apple Silicon 上用独立测试应用播放低音量合成样音，验证了指定应用采集、英日混合转中文、浮窗更新及自动隐藏。在原生 macOS 全屏 AVPlayer 测试中，窗口层级检查确认字幕覆盖视频。持续配乐会使分段频繁达到 5 秒上限，造成句中截断和延迟上升。其他播放器、浏览器全屏和长期运行仍需更多验证。
+单测覆盖人声门限、停顿、强制切分、尾音重叠、异常输入、实时积压和双语输出。已在 Apple Silicon 上用独立测试应用验证指定应用采集、英日混合转中文、浮窗更新及自动隐藏。在原生 macOS 全屏 AVPlayer 测试中，窗口层级检查确认字幕覆盖视频。其他播放器、浏览器全屏和长期运行仍需更多验证。

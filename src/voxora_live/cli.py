@@ -7,7 +7,8 @@ import subprocess
 import sys
 from contextlib import ExitStack, contextmanager
 
-from .stream import latest, segments, speech_level
+from .speech import DEFAULT_OVERLAP_MS, split, transcribe
+from .stream import latest
 
 
 @contextmanager
@@ -29,9 +30,9 @@ def helper(*args):
 
 
 def render(pipeline, phrases, *, bilingual, overlay=None):
-    for offset, pcm in phrases:
+    for _, _, cues in transcribe(pipeline, phrases):
         lines = []
-        for cue in pipeline.transcribe_pcm(speech_level(pcm), offset):
+        for cue in cues:
             data = {
                 "start_ms": cue.start_ms,
                 "end_ms": cue.end_ms,
@@ -50,9 +51,44 @@ def render(pipeline, phrases, *, bilingual, overlay=None):
             overlay.flush()
 
 
+def parse_options(parser, argv=None):
+    from voxora_core.cli import add_model_args
+
+    parser.add_argument("--vad", choices=["silero", "rms"], default="silero")
+    parser.add_argument(
+        "--overlap-ms",
+        type=int,
+        default=DEFAULT_OVERLAP_MS,
+        help="audio to reuse after a forced Silero split (0–1500 ms, default 960)",
+    )
+    parser.add_argument(
+        "--threshold",
+        type=int,
+        default=180,
+        help="minimum RMS at speech onset (1–32767)",
+    )
+    add_model_args(parser)
+    args = parser.parse_args(argv)
+    if not 1 <= args.threshold <= 32767:
+        parser.error("--threshold must be between 1 and 32767")
+    if not 0 <= args.overlap_ms <= 1500:
+        parser.error("--overlap-ms must be between 0 and 1500")
+    return args
+
+
+def build_session(args):
+    from voxora_core import models
+    from voxora_core.cli import build_pipeline
+
+    if args.asr is None or args.mt is None:
+        asr, mt = models.selected_paths("live")
+        args.asr = args.asr or asr
+        args.mt = args.mt or mt
+    return build_pipeline(args)
+
+
 def main(argv=None):
     from voxora_core import models
-    from voxora_core.cli import add_model_args, build_pipeline
 
     if argv is None:
         argv = sys.argv[1:]
@@ -72,13 +108,7 @@ def main(argv=None):
         "--overlay", action="store_true", help="show a macOS floating subtitle panel"
     )
     parser.add_argument("--bilingual", action="store_true", help="include source text")
-    parser.add_argument(
-        "--threshold", type=int, default=180, help="RMS silence threshold (1–32767)"
-    )
-    add_model_args(parser)
-    args = parser.parse_args(argv)
-    if not 1 <= args.threshold <= 32767:
-        parser.error("--threshold must be between 1 and 32767")
+    args = parse_options(parser, argv)
     if args.app == "":
         parser.error("--app requires a bundle identifier")
     if sys.platform != "darwin" and (not args.stdin or args.overlay):
@@ -87,23 +117,20 @@ def main(argv=None):
         )
     try:
         sys.stdout.reconfigure(encoding="utf-8")
-        if args.asr is None or args.mt is None:
-            asr, mt = models.selected_paths("live")
-            args.asr = args.asr or asr
-            args.mt = args.mt or mt
-        pipeline = build_pipeline(args)
+        pipeline = build_session(args)
         with ExitStack() as stack:
             panel = stack.enter_context(helper("overlay")) if args.overlay else None
             if args.stdin:
-                phrases = segments(sys.stdin.buffer, args.threshold)
+                stream = sys.stdin.buffer
             else:
                 capture = stack.enter_context(
                     helper("capture", *([args.app] if args.app else []))
                 )
-                phrases = latest(segments(capture.stdout, args.threshold))
+                stream = capture.stdout
+            phrases = split(stream, args.threshold, args.vad, args.overlap_ms)
             render(
                 pipeline,
-                phrases,
+                phrases if args.stdin else latest(phrases),
                 bilingual=args.bilingual,
                 overlay=panel.stdin if panel else None,
             )

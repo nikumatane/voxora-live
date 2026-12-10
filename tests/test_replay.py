@@ -32,5 +32,24 @@ class Replay(unittest.TestCase):
             redirect_stdout(capture),
             self.assertRaisesRegex(ValueError, "no subtitles"),
         ):
-            measure(SimpleNamespace(transcribe_pcm=lambda *_: []), reader, 180)
+            measure(
+                SimpleNamespace(transcribe_pcm=lambda *_: []), reader, 180, vad="rms"
+            )
         self.assertIsNone(json.loads(capture.getvalue())["delay_ms"])
+
+    def test_silero_measures_from_last_voice_not_music(self):
+        reader = io.BytesIO(b"\x00\x10" * (32 * 512))
+        reader.start = 0
+        scores = iter([0.9] * 12 + [0.1] * 20)
+        capture = io.StringIO()
+        with (
+            patch("voxora_live.speech.SileroVAD", return_value=lambda _: next(scores)),
+            patch("voxora_live.replay.time.monotonic", return_value=1.2),
+            redirect_stdout(capture),
+            self.assertRaisesRegex(ValueError, "no subtitles"),
+        ):
+            measure(SimpleNamespace(transcribe_pcm=lambda *a, **kw: []), reader, 180)
+        row = json.loads(capture.getvalue())
+        self.assertEqual(row["voice_end_ms"], 384)
+        self.assertEqual(row["reason"], "pause")
+        self.assertIsNone(row["delay_ms"])
