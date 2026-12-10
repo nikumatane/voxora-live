@@ -10,8 +10,9 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from voxora_core import Cue
-from voxora_live.cli import main
+from voxora_core import LANGUAGES, Cue
+
+from voxora_live.cli import main, render
 
 
 class LiveCLI(unittest.TestCase):
@@ -61,6 +62,31 @@ class LiveCLI(unittest.TestCase):
         self.assertEqual(state["selected"], "small")
         self.assertFalse(self.root.exists())
         build.assert_not_called()
+
+    def test_language_catalog_comes_from_core_without_inference(self):
+        out = io.StringIO()
+        with (
+            patch.dict(LANGUAGES, fr="法语"),
+            patch("sys.stdout", out),
+            patch("voxora_core.cli.build_pipeline") as build,
+        ):
+            self.assertEqual(main(["languages", "--json"]), 0)
+            self.assertEqual(
+                json.loads(out.getvalue()),
+                [{"code": code, "name": name} for code, name in LANGUAGES.items()],
+            )
+        self.assertFalse(self.root.exists())
+        build.assert_not_called()
+
+    def test_same_language_shows_only_one_line_and_keeps_both_json_fields(self):
+        text = "Open the door."
+        self.model.transcribe_pcm.return_value = [Cue(0, 1000, text, text)]
+        out, overlay = io.StringIO(), io.BytesIO()
+        with patch("sys.stdout", out):
+            render(self.model, [(0, self.pcm)], bilingual=True, overlay=overlay)
+        data = json.loads(out.getvalue())
+        self.assertEqual((data["source_text"], data["target_text"]), (text, text))
+        self.assertEqual(overlay.getvalue().decode(), text + "\n")
 
     def test_install_and_select_forward_arguments_and_status(self):
         with patch("voxora_core.models.main", return_value=130) as command:

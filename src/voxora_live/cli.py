@@ -43,7 +43,7 @@ def render(pipeline, phrases, *, bilingual, overlay=None):
             print(json.dumps(data, ensure_ascii=False), flush=True)
             if overlay:
                 text = cue.target_text
-                if bilingual and cue.source_text:
+                if bilingual and cue.source_text and cue.source_text != cue.target_text:
                     text = f"{cue.source_text}  ·  {text}"
                 lines.append(" ".join(text.splitlines()))
         if lines:
@@ -94,6 +94,10 @@ def main(argv=None):
         argv = sys.argv[1:]
     if argv and argv[0] == "models":
         return models.main(argv[1:])
+    if argv and argv[0] == "languages":
+        from voxora_core.cli import main as core_main
+
+        return core_main(argv)
 
     parser = argparse.ArgumentParser(
         description="Translate 16 kHz mono signed PCM (s16le) to JSON Lines."
