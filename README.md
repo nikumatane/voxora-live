@@ -35,6 +35,8 @@ open "build/Voxora Live.app"
 
 构建脚本编译并在本机临时签名，默认使用本仓库的 `.venv/bin/voxora-live`，也可用 `VOXORA_LIVE` 指定其他环境的可执行文件。虚拟环境的路径会写入应用包，移动环境后需要重新构建。应用仍依赖本机的 Python 环境。
 
+原声和目标语言菜单共用 Core 的语言目录。构建时由选定的引擎执行 `voxora-live languages --json`，将目录写入应用内的 `Contents/Resources/languages.json`。窗口启动时只读取该资源，无需额外启动 Python 查询语言。Core 增加语种后，更新相同环境中的 Core 并重新构建应用即可。
+
 ### 在窗口中选择和下载模型
 
 首次打开点「模型设置」。已安装时，入口显示当前识别模型的名称。停止翻译后可以切换。
@@ -51,13 +53,17 @@ open "build/Voxora Live.app"
 ### 开始翻译
 
 1. 打开播放器或浏览器，从「音频来源」中选择一个正在运行的应用。列表按应用区分，同一浏览器里多个标签页的声音可能混在一起。
-2. 原声可选自动识别、简体中文、英语、日语、韩语。目标语言可选其中的四种语言，默认简体中文。双语字幕同时显示原文和译文。关闭「悬浮字幕」后只在控制窗口显示。「低音量模式」使用阈值 45，背景噪声较大时可关掉，恢复阈值 180。
-3. 点击「开始翻译」，等底部出现「正在监听所选应用」再播放。首次使用时按 macOS 提示允许屏幕与系统音频录制。窗口使用 Whisper 的实验性 MPS 后端和上一句翻译上下文。
-4. 点击「停止翻译」后可换应用或语言，快捷键为 ⌘↩。预览保留最近 50 条，可选中文字复制或清空。下一次启动翻译时重置预览。退出来源应用或关闭控制窗口会停止采集。
+2. 选择原声和目标语言，例如英语转日语、日语转简体中文或简体中文转英语。原声支持自动识别，目标默认简体中文。两边选同一语种时，点击「开始转写」即可得到原文字幕。切换到不同语种后，可用「双语字幕」同时查看原文和译文。
+3. 翻译时点击「开始翻译」。等底部出现「正在监听所选应用」再播放。首次使用时按 macOS 提示允许屏幕与系统音频录制。窗口使用 Whisper 的实验性 MPS 后端和上一句翻译上下文。
+4. 停止后可换应用或语言，启停快捷键为 ⌘↩。预览保留最近 50 条，可选中文字复制或清空。下一次启动时重置预览。退出来源应用或关闭控制窗口会停止采集。
+
+关闭「悬浮字幕」后只在控制窗口显示。「低音量模式」使用阈值 45，背景噪声较大时可关掉，恢复阈值 180。
 
 打开窗口时不启动采集。窗口不写入音频和字幕文件。需要按媒体时间轴提前生成 SRT 时使用 Core。
 
 ## 终端管道
+
+用 `voxora-live languages` 查看可选语种及代码。以 `--source en --target ja` 将英语译为日语，以 `--source en --target en` 生成英语原文字幕。自动识别出与目标相同的语言时，Core 也会跳过该条翻译。原文和译文相同时，浮窗和预览只显示一份文字，`--bilingual` 的 JSON 仍保留两个字段。
 
 可执行 `voxora-live models list` 查看本地状态。命令行示例如下，安装和选择是分开的操作。只有 install 联网。
 
@@ -154,6 +160,8 @@ PYTHONPATH=../voxora-core/src:src python3.12 -m unittest discover -s tests -v
 
 ```sh
 mkdir -p build
+swiftc -parse-as-library native/CaptionLanguages.swift native/tests/CaptionLanguagesTests.swift -o build/test-languages
+build/test-languages
 swiftc -parse-as-library native/ModelStore.swift native/LiveSession.swift native/tests/LiveSessionTests.swift -o build/test-session
 build/test-session
 swiftc -parse-as-library native/ModelStore.swift native/tests/ModelStoreTests.swift -o build/test-model-store

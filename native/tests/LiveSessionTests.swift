@@ -13,8 +13,9 @@ struct LiveSessionTests {
         error.write(Data("voxora-mac: capture ready\n".utf8))
         // Exceed the pipe buffer to exercise concurrent stdout and stderr reads.
         error.write(Data((String(repeating: "x", count: 100_000) + "\n").utf8))
+        let original = args[1] == "test.transcribe" ? "你好" : "Hello"
         for i in 0...50 {
-            let source = args.contains("--bilingual") ? #","source_text":"Hello""# : ""
+            let source = args.contains("--bilingual") ? #","source_text":"\#(original)""# : ""
             let line = #"{"start_ms":\#(i),"target_text":"你好"\#(source)}"#
             FileHandle.standardOutput.write(Data((line + "\n").utf8))
         }
@@ -62,6 +63,14 @@ struct LiveSessionTests {
         precondition(session.captions.isEmpty)
         session.stop()
         precondition(session.phase == .stopping)
+        await expect(.idle)
+
+        session.start(bundleID: "test.transcribe", source: "zh", target: "zh",
+                      bilingual: true, overlay: false, threshold: 45)
+        await expect(.running, rows: true)
+        precondition(session.captions.last?.source == "" && session.captions.last?.target == "你好")
+        precondition(session.message == "正在转写")
+        session.stop()
         await expect(.idle)
 
         start("test.single", bilingual: false)

@@ -18,6 +18,17 @@ final class VoxoraLive: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let languages: CaptionLanguages
+        do {
+            languages = try CaptionLanguages.bundled()
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "字幕语言列表缺失或损坏"
+            alert.informativeText = "请更新 Voxora Core 并重新构建 Voxora Live。"
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
         let menu = NSMenu()
         let app = NSMenu()
         app.addItem(withTitle: "隐藏 Voxora Live", action: #selector(NSApp.hide(_:)), keyEquivalent: "h")
@@ -41,7 +52,8 @@ final class VoxoraLive: NSObject, NSApplicationDelegate {
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: LiveControl(options: options, session: session, models: models))
+        window.contentView = NSHostingView(rootView: LiveControl(options: options, session: session,
+                                                                 models: models, languages: languages))
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

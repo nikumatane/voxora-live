@@ -23,6 +23,7 @@ final class LiveSession: ObservableObject {
     @Published private(set) var captions: [Caption] = []
     private var process: Process?
     private var diagnostic = ""
+    private var transcribing = false
 
     func clear() { captions.removeAll() }
 
@@ -60,6 +61,7 @@ final class LiveSession: ObservableObject {
             return
         }
         process = child
+        transcribing = source == target
         phase = .starting
         message = "正在加载本地模型"
         diagnostic = ""
@@ -123,10 +125,11 @@ final class LiveSession: ObservableObject {
         }
         do {
             let record = try JSONDecoder().decode(Record.self, from: line)
-            captions.append(Caption(source: record.source_text ?? "", target: record.target_text,
+            let source = record.source_text ?? ""
+            captions.append(Caption(source: source == record.target_text ? "" : source, target: record.target_text,
                                     startMS: record.start_ms))
             if captions.count > 50 { captions.removeFirst() }
-            message = "正在翻译"
+            message = transcribing ? "正在转写" : "正在翻译"
         } catch {
             message = "无法解析字幕，请检查 Voxora Live 版本"
         }

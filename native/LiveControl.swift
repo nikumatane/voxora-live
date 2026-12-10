@@ -11,7 +11,7 @@ final class LiveOptions: ObservableObject {
     @Published private(set) var applications: [SourceApp] = []
     @Published var selection = ""
     @Published var source = "auto"
-    @Published var target = "zh"
+    @Published var target = CaptionLanguages.defaultTarget
     @Published var bilingual = true
     @Published var overlay = true
     @Published var quiet = true
@@ -41,9 +41,10 @@ struct LiveControl: View {
     @ObservedObject var options: LiveOptions
     @ObservedObject var session: LiveSession
     @ObservedObject var models: ModelStore
+    let languages: CaptionLanguages
     @State private var showModels = false
     private var installed: Bool { models.catalog?.current != nil }
-    private let languages = [("zh", "简体中文"), ("en", "英语"), ("ja", "日语"), ("ko", "韩语")]
+    private var action: String { options.source == options.target ? "转写" : "翻译" }
     private let workspace = NSWorkspace.shared.notificationCenter
     private var active: Bool {
         session.phase == .starting || session.phase == .running || session.phase == .stopping
@@ -71,7 +72,7 @@ struct LiveControl: View {
                 Button {
                     if active { session.stop() } else { options.start(session) }
                 } label: {
-                    Label(active ? "停止翻译" : "开始翻译", systemImage: active ? "stop.fill" : "play.fill")
+                    Label(active ? "停止\(action)" : "开始\(action)", systemImage: active ? "stop.fill" : "play.fill")
                         .frame(minWidth: 98, minHeight: 22)
                 }
                 .buttonStyle(.borderedProminent)
@@ -115,13 +116,17 @@ struct LiveControl: View {
             }
             HStack(spacing: 12) {
                 Text("字幕语言").fontWeight(.medium)
-                choices("原声语言", $options.source, [("auto", "自动识别")] + languages)
+                choices("原声语言", $options.source, languages.sources)
                 Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                choices("目标语言", $options.target, languages)
+                choices("目标语言", $options.target, languages.targets)
             }
             Divider()
             HStack(spacing: 0) {
-                Toggle("双语字幕", isOn: $options.bilingual)
+                if options.source == options.target {
+                    Text("同语种，仅转写").foregroundStyle(.secondary)
+                } else {
+                    Toggle("双语字幕", isOn: $options.bilingual)
+                }
                 Spacer()
                 Toggle("悬浮字幕", isOn: $options.overlay)
                 Spacer()
@@ -168,7 +173,7 @@ struct LiveControl: View {
                 if session.captions.isEmpty {
                     VStack(spacing: 9) {
                         Image(systemName: "captions.bubble").font(.system(size: 29, weight: .light))
-                        Text(active ? "识别到语音后，字幕会显示在这里" : "开始翻译后，在这里查看字幕")
+                        Text(active ? "识别到语音后，字幕会显示在这里" : "开始\(action)后，在这里查看字幕")
                     }
                     .foregroundStyle(.secondary)
                 } else {
@@ -212,7 +217,7 @@ struct LiveControl: View {
                 Circle().fill(session.phase == .failed ? Color.red : (active ? .green : .secondary))
                     .frame(width: 8, height: 8)
             }
-            let prompt = options.selection.isEmpty ? "请选择音频来源" : "就绪，点击开始翻译"
+            let prompt = options.selection.isEmpty ? "请选择音频来源" : "就绪，点击开始\(action)"
             let ready = models.busy ? models.message :
                 (installed ? prompt : "请打开「模型设置」选择并下载模型")
             let text = session.phase == .idle ? ready : session.message
