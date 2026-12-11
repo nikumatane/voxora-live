@@ -88,6 +88,32 @@ class LiveCLI(unittest.TestCase):
         self.assertEqual((data["source_text"], data["target_text"]), (text, text))
         self.assertEqual(overlay.getvalue().decode(), text + "\n")
 
+    def test_overlay_groups_languages_and_preserves_one_record_per_batch(self):
+        self.model.transcribe_pcm.side_effect = [
+            [
+                Cue(0, 300, "Good\nmorning.", "早上好。"),
+                Cue(300, 400, "2026", "2026"),
+                Cue(400, 800, "Hi!", "你\r\n好！"),
+            ],
+            [Cue(800, 1000, "Yes", "是的")],
+        ]
+        out, overlay = io.StringIO(), io.BytesIO()
+        with patch("sys.stdout", out):
+            render(
+                self.model,
+                [(0, self.pcm), (800, self.pcm)],
+                bilingual=True,
+                overlay=overlay,
+            )
+        self.assertEqual(
+            overlay.getvalue().decode(),
+            "Good morning.  Hi!\u2028早上好。  2026  你 好！\nYes\u2028是的\n",
+        )
+        records = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(len(records), 4)
+        self.assertEqual(records[0]["source_text"], "Good\nmorning.")
+        self.assertEqual(records[2]["target_text"], "你\r\n好！")
+
     def test_install_and_select_forward_arguments_and_status(self):
         with patch("voxora_core.models.main", return_value=130) as command:
             for action in ("install", "select"):

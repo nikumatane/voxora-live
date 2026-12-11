@@ -31,7 +31,7 @@ def helper(*args):
 
 def render(pipeline, phrases, *, bilingual, overlay=None):
     for _, _, cues in transcribe(pipeline, phrases):
-        lines = []
+        sources, targets = [], []
         for cue in cues:
             data = {
                 "start_ms": cue.start_ms,
@@ -42,12 +42,18 @@ def render(pipeline, phrases, *, bilingual, overlay=None):
                 data["source_text"] = cue.source_text
             print(json.dumps(data, ensure_ascii=False), flush=True)
             if overlay:
-                text = cue.target_text
-                if bilingual and cue.source_text and cue.source_text != cue.target_text:
-                    text = f"{cue.source_text}  ·  {text}"
-                lines.append(" ".join(text.splitlines()))
-        if lines:
-            overlay.write(("  ".join(lines) + "\n").encode())
+                target = " ".join(cue.target_text.splitlines())
+                targets.append(target)
+                if bilingual and cue.source_text:
+                    source = " ".join(cue.source_text.splitlines())
+                    if source != target:
+                        sources.append(source)
+        if targets:
+            # AppKit wraps at U+2028, while readLine() reserves LF for the next batch.
+            text = "  ".join(targets)
+            if sources:
+                text = "  ".join(sources) + "\u2028" + text
+            overlay.write((text + "\n").encode())
             overlay.flush()
 
 

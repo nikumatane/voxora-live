@@ -113,7 +113,7 @@ class TextTests(unittest.TestCase):
                 "target_text": "早上好。",
             },
         )
-        self.assertEqual(panel.getvalue().decode(), "Good morning.  ·  早上好。\n")
+        self.assertEqual(panel.getvalue().decode(), "Good morning.\u2028早上好。\n")
 
 
 if __name__ == "__main__":
