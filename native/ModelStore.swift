@@ -20,6 +20,15 @@ final class ModelStore: ObservableObject {
         let id, name: String
         let installed: Bool
         let bytes, missing_bytes: Int
+
+        var summary: String {
+            switch id {
+            case "base": return "轻量 · 占用更少空间"
+            case "small": return "默认 · 兼顾速度与精度"
+            case "medium": return "进阶 · 优先识别准确度"
+            default: return "本地语音识别"
+            }
+        }
     }
 
     struct Catalog: Decodable {

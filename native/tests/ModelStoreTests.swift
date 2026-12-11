@@ -23,7 +23,8 @@ struct ModelStoreTests {
         print("""
         {"selected":"\(selected)","translation":"MT","directory":"/mock","profiles":[\
         {"id":"base","name":"Base","installed":\(selected == "base"),"bytes":2,"missing_bytes":1},\
-        {"id":"small","name":"Small","installed":true,"bytes":3,"missing_bytes":0}]}
+        {"id":"small","name":"Small","installed":true,"bytes":3,"missing_bytes":0},\
+        {"id":"medium","name":"Whisper Medium","installed":true,"bytes":4,"missing_bytes":0}]}
         """)
     }
 
@@ -47,6 +48,9 @@ struct ModelStoreTests {
 
         models.refresh()
         await waitFor { !models.busy }
+        let profiles = models.catalog!.profiles
+        precondition(profiles.map(\.id) == ["base", "small", "medium"])
+        precondition(profiles[1].summary.contains("默认") && profiles[2].summary.contains("准确度"))
         let base = models.catalog!.profiles[0]
         models.activate(base, host: "modelscope")
         await waitFor { !models.busy }
@@ -67,6 +71,9 @@ struct ModelStoreTests {
         models.activate(models.catalog!.profiles[1], host: "huggingface")
         await waitFor { !models.busy }
         precondition(!models.failed && models.catalog?.selected == "small")
+        models.activate(profiles[2], host: "huggingface")
+        await waitFor { !models.busy }
+        precondition(!models.failed && models.catalog?.selected == "medium")
         print("ModelStore tests passed")
     }
 }

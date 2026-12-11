@@ -15,7 +15,7 @@ struct ModelSettings: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Label("本地模型", systemImage: "externaldrive").font(.title2.bold())
                 Spacer()
@@ -33,8 +33,7 @@ struct ModelSettings: View {
                                     .font(.title2).foregroundStyle(picked ? Color.indigo : .secondary)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(item.name).font(.headline)
-                                    Text(item.id == "small" ? "推荐 · 优先识别准确度" : "轻量 · 占用更少空间")
-                                        .foregroundStyle(.secondary)
+                                    Text(item.summary).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 VStack(alignment: .trailing, spacing: 4) {
@@ -43,7 +42,8 @@ struct ModelSettings: View {
                                     Text("合计 " + size(item.bytes)).foregroundStyle(.secondary)
                                 }.font(.callout)
                             }
-                            .padding(14).background(picked ? Color.indigo.opacity(0.08) :
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .background(picked ? Color.indigo.opacity(0.08) :
                                 Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
                             .overlay(RoundedRectangle(cornerRadius: 10)
                                 .strokeBorder(picked ? Color.indigo : Color.secondary.opacity(0.2)))

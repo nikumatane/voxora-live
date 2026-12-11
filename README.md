@@ -45,8 +45,11 @@ open "build/Voxora Live.app"
 |---|---:|---:|
 | Whisper Base · 轻量 | 1.50 GB | 148 MB |
 | Whisper Small · 默认 | 1.83 GB | 486 MB |
+| Whisper Medium · 优先识别准确度 | 2.88 GB | 1.53 GB |
 
-两种方案均包含 Hy-MT3 1.8B Q4_K_M。面板显示本机缺少的文件大小。选择 Hugging Face 或 ModelScope，点击「下载并启用」。已安装时可直接「校验并启用」。完成 SHA-256 校验才切换，取消或下载失败时可重试。已完成的文件会复用，未完成的单个文件从头下载。损坏的文件不会被覆盖，需先移走报错文件。
+三种方案共用 Hy-MT3 1.8B Q4_K_M。默认使用 Small。可在同一段音频上比较 Medium 和 Small 的识别效果与等待时间，出现积压时可切回 Small 或 Base。
+
+面板显示本机缺少的文件大小。选择 Hugging Face 或 ModelScope，点击「下载并启用」。已安装时可直接「校验并启用」。完成 SHA-256 校验才切换，取消或下载失败时可重试。已完成的文件会复用，未完成的单个文件从头下载。损坏的文件不会被覆盖，需先移走报错文件。
 
 默认保存在 `~/Library/Application Support/Voxora/models`。如已有 Core 的标准目录，可在构建前指定 `VOXORA_MODELS`，例如 `VOXORA_MODELS="$PWD/../voxora-core/models" native/build-macos.sh`。Live 和 Pot 指向同一目录时可以共享文件，各自记住模型。GUI 始终使用面板设置，终端还支持自定义路径。
 
