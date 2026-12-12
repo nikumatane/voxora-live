@@ -13,6 +13,7 @@ final class LiveOptions: ObservableObject {
     @Published var source = "auto"
     @Published var target = CaptionLanguages.defaultTarget
     @Published var bilingual = true
+    @Published var context = true
     @Published var overlay = true
     @Published var quiet = true
 
@@ -33,7 +34,8 @@ final class LiveOptions: ObservableObject {
     func start(_ session: LiveSession) {
         guard applications.contains(where: { $0.id == selection }) else { return }
         session.start(bundleID: selection, source: source, target: target,
-                      bilingual: bilingual, overlay: overlay, threshold: quiet ? 45 : 180)
+                      bilingual: bilingual, overlay: overlay, threshold: quiet ? 45 : 180,
+                      context: context)
     }
 }
 
@@ -126,10 +128,13 @@ struct LiveControl: View {
                     Text("同语种，仅转写").foregroundStyle(.secondary)
                 } else {
                     Toggle("双语字幕", isOn: $options.bilingual)
+                    Spacer(minLength: 6)
+                    Toggle("参考前文", isOn: $options.context)
+                        .help("翻译时参考上一句原文。遇到译文重复上一句时，可停止翻译后关闭。")
                 }
-                Spacer()
+                Spacer(minLength: 6)
                 Toggle("悬浮字幕", isOn: $options.overlay)
-                Spacer()
+                Spacer(minLength: 6)
                 Toggle("低音量模式", isOn: $options.quiet)
                     .help("提高对轻声的敏感度。背景音乐频繁触发识别时可以关闭。")
             }.toggleStyle(.switch).controlSize(.small)
