@@ -21,6 +21,9 @@ final class LiveSession: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var message = "选择要翻译的应用"
     @Published private(set) var captions: [Caption] = []
+    @Published private(set) var fileJob: FileJob?
+    @Published private(set) var fileResult: FileJob?
+    @Published private(set) var fileNotice: (text: String, error: Bool)?
     private var process: Process?
     private var diagnostic = ""
     private var transcribing = false
@@ -35,20 +38,63 @@ final class LiveSession: ObservableObject {
             message = "请先选择音频来源"
             return
         }
-        let environment = liveEnvironment()
-        guard let executable = environment["VOXORA_LIVE"] else {
-            phase = .failed
-            message = "缺少本地引擎路径，请重新构建 Voxora Live。"
-            return
-        }
-        let child = Process()
-        child.environment = environment
-        child.executableURL = URL(fileURLWithPath: executable)
         var args = ["--app", bundleID, "--source", source, "--target", target,
                     "--asr-device", "mps", "--threshold", String(threshold)]
         if context && source != target { args.append("--context") }
         if bilingual { args.append("--bilingual") }
         if overlay { args.append("--overlay") }
+        transcribing = source == target
+        launch(args)
+    }
+
+    func selectFile() { fileNotice = nil }
+
+    func startFile(input: URL, source: String, target: String, bilingual: Bool, context: Bool, smart: Bool) {
+        guard process == nil else { return }
+        fileNotice = nil
+        do {
+            let job = try FileJob(input: input, source: source, target: target, bilingual: bilingual,
+                                  context: context, smart: smart)
+            fileJob = job
+            launch(job.arguments)
+        } catch {
+            fileNotice = ("无法创建临时字幕。\(error.localizedDescription)", true)
+        }
+    }
+
+    func exportFile(to url: URL) {
+        guard fileResult != nil, process == nil else { return }
+        do {
+            try fileResult?.export(to: url)
+            fileNotice = ("已导出 \(url.lastPathComponent)", false)
+        } catch CocoaError.fileWriteFileExists {
+            fileNotice = ("目标文件已存在，请使用新的文件名。", true)
+        } catch {
+            fileNotice = ("导出失败。\(error.localizedDescription)", true)
+        }
+    }
+
+    private func launchFailed(_ text: String) {
+        if let job = fileJob {
+            job.discard()
+            fileJob = nil
+            fileNotice = (text, true)
+        } else {
+            phase = .failed
+            message = text
+        }
+    }
+
+    // Live capture and file generation share a single child and its cancellation path.
+    private func launch(_ args: [String]) {
+        let environment = liveEnvironment()
+        guard let executable = environment["VOXORA_LIVE"] else {
+            launchFailed("缺少本地引擎路径，请重新构建 Voxora Live。")
+            return
+        }
+        let child = Process()
+        child.environment = environment
+        child.executableURL = URL(fileURLWithPath: executable)
         child.arguments = args
         let output = Pipe(), errors = Pipe()
         child.standardInput = FileHandle.nullDevice
@@ -57,16 +103,14 @@ final class LiveSession: ObservableObject {
         do {
             try child.run()
         } catch {
-            phase = .failed
-            message = "无法启动翻译引擎。请检查 VOXORA_LIVE 和运行环境。"
+            launchFailed("无法启动翻译引擎。请检查 VOXORA_LIVE 和运行环境。")
             return
         }
         process = child
-        transcribing = source == target
         phase = .starting
         message = "正在加载本地模型"
         diagnostic = ""
-        clear()
+        if fileJob == nil { clear() }
 
         // Drain both pipes concurrently. Finish after the last complete caption and
         // diagnostic have reached the main queue, even if the process exits first.
@@ -99,7 +143,9 @@ final class LiveSession: ObservableObject {
         group.notify(queue: .main) { [weak self] in
             guard let self, self.process === child else { return }
             self.process = nil
-            if self.phase == .stopping || child.terminationStatus == 0 {
+            if let job = self.fileJob {
+                self.finishFile(job, status: child.terminationStatus)
+            } else if self.phase == .stopping || child.terminationStatus == 0 {
                 self.phase = .idle
                 self.message = "翻译已停止"
             } else {
@@ -111,10 +157,33 @@ final class LiveSession: ObservableObject {
         }
     }
 
+    private func finishFile(_ job: FileJob, status: Int32) {
+        defer {
+            fileJob = nil
+            phase = .idle
+        }
+        if phase == .stopping {
+            if fileNotice == nil { fileNotice = ("已取消生成", false) }
+        } else if status != 0 {
+            fileNotice = (diagnostic.isEmpty ? "生成失败（\(status)）" : diagnostic, true)
+        } else if !job.complete {
+            fileNotice = ("字幕未生成完整，请重新生成。", true)
+        } else {
+            fileResult?.discard()
+            fileResult = job
+            return
+        }
+        job.discard()
+    }
+
     private func receive(_ line: Data, isError: Bool) {
         if isError {
             let text = String(decoding: line, as: UTF8.self)
-            if text.hasPrefix("voxora-mac: capture ready") {
+            if fileJob != nil {
+                if text.hasPrefix("voxora-live:") || !diagnostic.hasPrefix("voxora-live:") {
+                    diagnostic = String(text.prefix(240))
+                }
+            } else if text.hasPrefix("voxora-mac: capture ready") {
                 phase = .running
                 message = "正在监听所选应用"
             } else if text.hasPrefix("voxora-live: skipping backlog") {
@@ -125,6 +194,11 @@ final class LiveSession: ObservableObject {
             return
         }
         do {
+            if fileJob != nil {
+                try fileJob?.receive(line)
+                phase = .running
+                return
+            }
             let record = try JSONDecoder().decode(Record.self, from: line)
             let source = record.source_text ?? ""
             captions.append(Caption(source: source == record.target_text ? "" : source, target: record.target_text,
@@ -133,6 +207,10 @@ final class LiveSession: ObservableObject {
             message = transcribing ? "正在转写" : "正在翻译"
         } catch {
             message = "无法解析字幕，请检查 Voxora Live 版本"
+            if fileJob != nil {
+                fileNotice = (message, true)
+                stop()
+            }
         }
     }
 
@@ -148,6 +226,12 @@ final class LiveSession: ObservableObject {
     }
 
     func shutdown() {
+        defer {
+            fileJob?.discard()
+            fileResult?.discard()
+            fileJob = nil
+            fileResult = nil
+        }
         guard let child = process else { return }
         stop()
         let limit = ProcessInfo.processInfo.systemUptime + 1.5

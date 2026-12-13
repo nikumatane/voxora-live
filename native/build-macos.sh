@@ -17,7 +17,7 @@ mkdir -p "$bin" "$app/Contents/Resources"
 print -r -- "$languages" > "$app/Contents/Resources/languages.json"
 flags=(-target arm64-apple-macosx13.0 -swift-version 5 -O -parse-as-library)
 swiftc "${flags[@]}" "$src/VoxoraMac.swift" -o "$bin/voxora-mac"
-swiftc "${flags[@]}" "$src/ModelStore.swift" "$src/ModelSettings.swift" "$src/CaptionLanguages.swift" "$src/LiveSession.swift" "$src/LiveControl.swift" "$src/VoxoraLive.swift" -o "$bin/VoxoraLive"
+swiftc "${flags[@]}" "$src/ModelStore.swift" "$src/ModelSettings.swift" "$src/CaptionLanguages.swift" "$src/FileJob.swift" "$src/LiveSession.swift" "$src/LiveControl.swift" "$src/VoxoraLive.swift" -o "$bin/VoxoraLive"
 swift "$src/Icon.swift" "$app/Contents/Resources/AppIcon.icns"
 
 plutil -create xml1 "$plist"
