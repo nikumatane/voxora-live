@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from contextlib import ExitStack, contextmanager
+from pathlib import Path
 
 from .speech import DEFAULT_OVERLAP_MS, split, transcribe
 from .stream import latest
@@ -93,6 +94,73 @@ def build_session(args):
     return build_pipeline(args)
 
 
+def _duration_ms(media: Path) -> int | None:
+    """Check the file before loading weights. Some streams have no duration."""
+    import av
+
+    if not media.is_file():
+        raise FileNotFoundError(f"找不到媒体文件：{media}")
+    with av.open(str(media), options={"protocol_whitelist": "file"}) as container:
+        if not container.streams.audio:
+            raise ValueError("媒体文件没有音轨")
+        if container.duration is not None and container.duration > 0:
+            return round(container.duration * 1000 / av.time_base)
+    return None
+
+
+def _file_command(argv):
+    from voxora_core import write_srt
+    from voxora_core.cli import add_model_args
+
+    parser = argparse.ArgumentParser(
+        prog="voxora-live file",
+        description="Generate a local SRT and stream progress and previews as JSON Lines.",
+    )
+    parser.add_argument("media", type=Path)
+    parser.add_argument("--output", "-o", type=Path, required=True)
+    parser.add_argument("--bilingual", action="store_true")
+    parser.add_argument(
+        "--smart", action="store_true", help="join related fragments before translation"
+    )
+    add_model_args(parser)
+    args = parser.parse_args(argv)
+
+    def emit(event, **fields):
+        # ASCII escapes preserve the JSON Lines framing on non-UTF-8 consoles.
+        print(json.dumps({"event": event, **fields}), flush=True)
+
+    def progress(ms):
+        emit("progress", processed_ms=ms)
+
+    def preview(session):
+        found = False
+        for cue in session.transcribe(args.media, smart=args.smart, progress=progress):
+            found = True
+            emit(
+                "cue",
+                start_ms=cue.start_ms,
+                end_ms=cue.end_ms,
+                source_text=cue.source_text,
+                target_text=cue.target_text,
+            )
+            yield cue
+        if not found:
+            # Raising inside write_srt also removes the empty output.
+            raise ValueError("未识别到语音，请检查音轨和原声语言")
+
+    try:
+        if args.output.exists():
+            raise FileExistsError(f"文件已存在，请换一个输出文件名：{args.output}")
+        emit("start", duration_ms=_duration_ms(args.media))
+        count = write_srt(preview(build_session(args)), args.output, args.bilingual)
+        emit("done", count=count)
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, ValueError, RuntimeError) as exc:
+        parser.exit(1, f"voxora-live: 文件处理失败。{exc}\n")
+    return 0
+
+
 def main(argv=None):
     from voxora_core import models
 
@@ -100,13 +168,16 @@ def main(argv=None):
         argv = sys.argv[1:]
     if argv and argv[0] == "models":
         return models.main(argv[1:])
+    if argv and argv[0] == "file":
+        return _file_command(argv[1:])
     if argv and argv[0] == "languages":
         from voxora_core.cli import main as core_main
 
         return core_main(argv)
 
     parser = argparse.ArgumentParser(
-        description="Translate 16 kHz mono signed PCM (s16le) to JSON Lines."
+        description="Translate 16 kHz mono signed PCM (s16le) to JSON Lines.",
+        epilog="For offline subtitles, use voxora-live file --help.",
     )
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument(

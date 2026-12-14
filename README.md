@@ -7,7 +7,7 @@
 | 原始 PCM 管道 | macOS、Windows、Linux | `--stdin` |
 | 选定应用 | macOS 13 及以上 | `--app com.apple.Safari` |
 | 整个系统 | macOS 13 及以上 | `--system` |
-| 已有媒体文件，提前生成 SRT | Voxora Core | `voxora-core translate` |
+| 已有媒体文件，提前生成 SRT | Mac 控制窗口或命令行 | 「本地文件」或 `voxora-live file` |
 
 两种 macOS 采集模式均可搭配 `--overlay` 显示浮窗。Windows 原生采集和浮窗尚未接入。
 
@@ -53,7 +53,7 @@ open "build/Voxora Live.app"
 
 默认保存在 `~/Library/Application Support/Voxora/models`。如已有 Core 的标准目录，可在构建前指定 `VOXORA_MODELS`，例如 `VOXORA_MODELS="$PWD/../voxora-core/models" native/build-macos.sh`。Live 和 Pot 指向同一目录时可以共享文件，各自记住模型。GUI 始终使用面板设置，终端还支持自定义路径。
 
-### 开始翻译
+### 实时字幕
 
 1. 打开播放器或浏览器，从「音频来源」中选择一个正在运行的应用。列表按应用区分，同一浏览器里多个标签页的声音可能混在一起。
 2. 选择原声和目标语言，例如英语转日语、日语转简体中文或简体中文转英语。原声支持自动识别，目标默认简体中文。两边选同一语种时，点击「开始转写」即可得到原文字幕。切换到不同语种后，可用「双语字幕」同时查看原文和译文。
@@ -64,7 +64,23 @@ open "build/Voxora Live.app"
 
 关闭「悬浮字幕」后只在控制窗口显示。「低音量模式」使用阈值 45，背景噪声较大时可关掉，恢复阈值 180。
 
-打开窗口时不启动采集。窗口不写入音频和字幕文件。需要按媒体时间轴提前生成 SRT 时使用 Core。
+打开窗口时不启动采集。实时模式不保存音频或字幕文件。
+
+### 本地文件
+
+选择「本地文件」并打开视频或音频，也可在空闲时直接拖入单个本地文件。该模式读取第一条音轨，不要求播放、录屏或麦克风权限。实时与文件模式共用模型和语言选择，同一时间只运行一个任务。
+
+1. 选定原声、目标语言及是否输出双语。默认启用「智能断句」，合并紧邻且语义未完结的片段。选同一语言时保留原始转写。文件的「参考前文」单独设置，默认关闭。
+2. 点击「生成字幕」。进度按完成的音频窗口更新，短片可能只更新一次。预览保留最近 50 条，完整字幕暂存在本机。运行中可以「取消生成」。
+3. 完成后点「导出 SRT」并选择新文件名，已有文件不会被覆盖。切换输入时请留意预览中的文件名。下一次成功生成会替换上一次结果，关闭窗口也会清除临时字幕，请先导出需要保留的内容。
+
+在终端中也可直接写入 UTF-8 SRT。请同时更新 Core 和 Live。命令行默认逐条翻译，按需添加 `--smart`、`--context`、`--bilingual`。Apple Silicon 可添加 `--asr-device mps`。
+
+```sh
+voxora-live file movie.mp4 --source en --target zh --smart --bilingual -o movie.zh.srt
+```
+
+文件子命令向标准输出发送 JSON Lines。首个 `start` 事件报告 `duration_ms`（未知为 `null`），`cue` 包含 `start_ms`、`end_ms`、`source_text`、`target_text`，`progress` 报告 `processed_ms`。成功时收到 `done` 和总条数 `count`，进程退出码为 0。静音或处理失败时错误发往标准错误，正常取消或失败会清理本次未完成的字幕。
 
 ## 终端管道
 
@@ -167,8 +183,10 @@ PYTHONPATH=../voxora-core/src:src python3.12 -m unittest discover -s tests -v
 mkdir -p build
 swiftc -parse-as-library native/CaptionLanguages.swift native/tests/CaptionLanguagesTests.swift -o build/test-languages
 build/test-languages
-swiftc -parse-as-library native/ModelStore.swift native/LiveSession.swift native/tests/LiveSessionTests.swift -o build/test-session
+swiftc -parse-as-library native/ModelStore.swift native/FileJob.swift native/LiveSession.swift native/tests/LiveSessionTests.swift -o build/test-session
 build/test-session
+swiftc -parse-as-library native/ModelStore.swift native/FileJob.swift native/LiveSession.swift native/tests/FileJobTests.swift -o build/test-file
+build/test-file
 swiftc -parse-as-library native/ModelStore.swift native/tests/ModelStoreTests.swift -o build/test-model-store
 build/test-model-store
 ```
