@@ -3,7 +3,7 @@ import SwiftUI
 
 @main
 @MainActor
-final class VoxoraLive: NSObject, NSApplicationDelegate {
+final class VoxoraLive: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let session = LiveSession()
     private let options = LiveOptions()
     private let models = ModelStore()
@@ -49,6 +49,7 @@ final class VoxoraLive: NSObject, NSApplicationDelegate {
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
         window.title = "Voxora Live"
+        window.delegate = self
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
@@ -60,6 +61,25 @@ final class VoxoraLive: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard session.fileResult?.exported == false else { return true }
+        // Route the red close button and Quit through the same decision.
+        NSApp.terminate(nil)
+        return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let result = session.fileResult, !result.exported else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "字幕尚未导出"
+        alert.informativeText = "退出将清除「\(result.input.lastPathComponent)」的临时字幕。"
+        alert.addButton(withTitle: "返回窗口")
+        alert.addButton(withTitle: "放弃并退出").hasDestructiveAction = true
+        if alert.runModal() == .alertSecondButtonReturn { return .terminateNow }
+        window.makeKeyAndOrderFront(nil)
+        return .terminateCancel
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         models.cancel()

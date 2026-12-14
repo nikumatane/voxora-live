@@ -232,10 +232,10 @@ struct LiveControl: View {
                         .help("翻译时参考上一句原文。遇到译文重复上一句时可以关闭。")
                 }
                 Spacer(minLength: 6)
-                if fileMode {
+                if fileMode && options.source != options.target {
                     Toggle("智能断句", isOn: $options.smart)
-                        .help("根据对白和时间间隔调整字幕分段。")
-                } else {
+                        .help("翻译前合并间隔较短、语义未完的中英日片段。")
+                } else if !fileMode {
                     Toggle("悬浮字幕", isOn: $options.overlay)
                     Spacer(minLength: 6)
                     Toggle("低音量模式", isOn: $options.quiet)
@@ -287,7 +287,9 @@ struct LiveControl: View {
             HStack {
                 Text("字幕预览").font(.headline)
                 if fileMode, let job = filePreview {
-                    Text(job.input.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                    let previous = job.input != options.input
+                    Text(previous ? "上次生成 · \(job.suggestedName)" : job.suggestedName)
+                        .lineLimit(1).truncationMode(.middle)
                         .help(job.input.path).foregroundStyle(.secondary)
                     Text(job.count > 50 ? "最近 50 / \(job.count) 条" : "\(job.count) 条")
                         .font(.callout).fixedSize().foregroundStyle(.secondary)
@@ -295,7 +297,8 @@ struct LiveControl: View {
                 Spacer()
                 if fileMode {
                     Button(action: exportFile) {
-                        Label("导出 SRT", systemImage: "square.and.arrow.up")
+                        Label(session.fileResult.map { $0.input != options.input } == true && !active
+                              ? "导出上次结果" : "导出 SRT", systemImage: "square.and.arrow.up")
                     }.disabled(active || session.fileResult == nil)
                 } else {
                     Button { session.clear() } label: {
