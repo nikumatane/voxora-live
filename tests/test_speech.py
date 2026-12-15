@@ -50,6 +50,31 @@ class SpeechTests(unittest.TestCase):
                     result, [Phrase(0, raw, voice + pause, voice, "pause")]
                 )
 
+    def test_low_latency_waits_for_a_gap_and_protects_short_replies(self):
+        for voice, pause in [(320, 448), (1984, 448), (2016, 96), (3840, 96)]:
+            with self.subTest(voice=voice):
+                raw = pcm(voice, 500) + pcm(pause)
+                result = list(
+                    phrases(io.BytesIO(raw + pcm(320)), 45, detect, low_latency=True)
+                )
+                self.assertEqual(
+                    result, [Phrase(0, raw, voice + pause, voice, "pause")]
+                )
+        # A two-frame gap in ongoing speech must not split the phrase.
+        raw = pcm(2400, 500) + pcm(64) + pcm(320, 500)
+        self.assertEqual(
+            list(phrases(io.BytesIO(raw), 45, detect, low_latency=True)),
+            [Phrase(0, raw, 2784, 2784, "eof")],
+        )
+
+    def test_low_latency_preserves_forced_overlap_and_continuation_grace(self):
+        raw = pcm(5312, 500) + pcm(320)
+        first, second = phrases(io.BytesIO(raw), 45, detect, low_latency=True)
+        self.assertEqual((first.ready_ms, first.reason), (4992, "len"))
+        self.assertEqual(
+            second, Phrase(4032, raw[4032 * 32 : 5568 * 32], 5568, 5312, "pause")
+        )
+
     def test_forced_cuts_reuse_only_the_tail_without_feeding_it_to_vad_twice(self):
         raw = b"".join(pcm(32, 100 + i) for i in range(320))
         for overlap in (0, 960):

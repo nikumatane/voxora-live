@@ -11,6 +11,10 @@ struct LiveSessionTests {
             error.write(Data("Unexpected --context flag for \(args[1])\n".utf8))
             exit(3)
         }
+        guard args.contains("--low-latency") == (args[1] == "test.low-latency") else {
+            error.write(Data("Unexpected --low-latency flag for \(args[1])\n".utf8))
+            exit(4)
+        }
         if args[1] == "test.missing" {
             error.write(Data("voxora-mac: App not found\nvoxora-live: capture stopped".utf8))
             exit(1)
@@ -68,6 +72,12 @@ struct LiveSessionTests {
         precondition(session.captions.isEmpty)
         session.stop()
         precondition(session.phase == .stopping)
+        await expect(.idle)
+
+        session.start(bundleID: "test.low-latency", source: "en", target: "zh",
+                      bilingual: true, overlay: false, threshold: 45, lowLatency: true)
+        await expect(.running, rows: true)
+        session.stop()
         await expect(.idle)
 
         session.start(bundleID: "test.no-context", source: "en", target: "ja",

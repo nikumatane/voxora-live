@@ -188,6 +188,21 @@ class LiveCLI(unittest.TestCase):
             )
             self.assertEqual(second.kwargs, {"live": True, "overlap_ms": overlap})
 
+    def test_low_latency_reaches_silero_only(self):
+        with (
+            patch("voxora_core.cli.build_pipeline", return_value=self.model) as build,
+            patch("voxora_live.cli.split", return_value=iter(())) as split,
+            patch("sys.stdin", io.TextIOWrapper(io.BytesIO(self.pcm))),
+            patch("sys.stdout", self.output),
+            patch("sys.stderr", io.StringIO()),
+        ):
+            self.assertEqual(main(["--stdin", "--low-latency"]), 0)
+            self.assertTrue(split.call_args.kwargs["low_latency"])
+            with self.assertRaises(SystemExit) as failed:
+                main(["--stdin", "--vad", "rms", "--low-latency"])
+            self.assertEqual(failed.exception.code, 2)
+            build.assert_called_once()
+
     def test_rejects_ambiguous_capture_before_loading_models(self):
         with (
             patch("voxora_core.cli.build_pipeline") as build,

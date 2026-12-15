@@ -17,6 +17,7 @@ final class LiveOptions: ObservableObject {
     @Published var context = true
     @Published var overlay = true
     @Published var quiet = true
+    @Published var lowLatency = false
     @Published var fileMode = false
     @Published var input: URL?
     @Published var smart = true
@@ -46,7 +47,7 @@ final class LiveOptions: ObservableObject {
         guard applications.contains(where: { $0.id == selection }) else { return }
         session.start(bundleID: selection, source: source, target: target,
                       bilingual: bilingual, overlay: overlay, threshold: quiet ? 45 : 180,
-                      context: context)
+                      context: context, lowLatency: lowLatency)
     }
 }
 
@@ -220,6 +221,21 @@ struct LiveControl: View {
                 choices("原声语言", $options.source, languages.sources)
                 Image(systemName: "arrow.right").foregroundStyle(.secondary)
                 choices("目标语言", $options.target, languages.targets)
+            }
+            if !fileMode {
+                HStack(spacing: 12) {
+                    Text("字幕响应").fontWeight(.medium)
+                    Picker("字幕响应", selection: $options.lowLatency) {
+                        Text("标准").tag(false)
+                        Text("低延迟").tag(true)
+                    }
+                    .labelsHidden().pickerStyle(.segmented).controlSize(.regular)
+                    .frame(width: 145)
+                    .help("低延迟模式在短暂停顿时更快出字，可能拆分连续对白。")
+                    Text(options.lowLatency ? "短停顿更快出字，可能拆句" : "适合连续对白，优先保留整句")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
             }
             Divider()
             HStack(spacing: 0) {

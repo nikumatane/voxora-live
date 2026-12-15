@@ -43,6 +43,7 @@ def phrases(
     detect: Callable[[bytes], float],
     *,
     overlap_ms: int = DEFAULT_OVERLAP_MS,
+    low_latency: bool = False,
 ) -> Iterator[Phrase]:
     """Keep speech-gated pre-roll and recycle audio only at forced boundaries."""
     pre = deque(maxlen=PRE_STEPS)
@@ -77,8 +78,12 @@ def phrases(
         # Short replies benefit from context. Long utterances can end on a
         # shorter pause, before the time budget runs out.
         span_ms = (steps - quiet) * STEP_MS
-        if not continuation and span_ms < 2000:
-            pause = 20
+        if low_latency and span_ms >= 2000:
+            # Use a brief gap in continuous dialogue. Keep more context for
+            # short replies and residual speech following a forced cut.
+            pause = 3
+        elif not continuation and span_ms < 2000:
+            pause = 14 if low_latency else 20
         elif span_ms < 3500:
             pause = 8
         else:
@@ -115,10 +120,12 @@ def phrases(
         )
 
 
-def split(stream, threshold, vad, overlap_ms):
+def split(stream, threshold, vad, overlap_ms, *, low_latency=False):
     if vad == "rms":
         return segments(stream, threshold)
-    return phrases(stream, threshold, SileroVAD(), overlap_ms=overlap_ms)
+    return phrases(
+        stream, threshold, SileroVAD(), overlap_ms=overlap_ms, low_latency=low_latency
+    )
 
 
 def transcribe(session, source):

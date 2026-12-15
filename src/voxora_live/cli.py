@@ -63,6 +63,11 @@ def parse_options(parser, argv=None):
 
     parser.add_argument("--vad", choices=["silero", "rms"], default="silero")
     parser.add_argument(
+        "--low-latency",
+        action="store_true",
+        help="end Silero phrases on shorter pauses, which may split a sentence",
+    )
+    parser.add_argument(
         "--overlap-ms",
         type=int,
         default=DEFAULT_OVERLAP_MS,
@@ -76,6 +81,8 @@ def parse_options(parser, argv=None):
     )
     add_model_args(parser)
     args = parser.parse_args(argv)
+    if args.low_latency and args.vad != "silero":
+        parser.error("--low-latency requires --vad silero")
     if not 1 <= args.threshold <= 32767:
         parser.error("--threshold must be between 1 and 32767")
     if not 0 <= args.overlap_ms <= 1500:
@@ -208,7 +215,13 @@ def main(argv=None):
                     helper("capture", *([args.app] if args.app else []))
                 )
                 stream = capture.stdout
-            phrases = split(stream, args.threshold, args.vad, args.overlap_ms)
+            phrases = split(
+                stream,
+                args.threshold,
+                args.vad,
+                args.overlap_ms,
+                low_latency=args.low_latency,
+            )
             render(
                 pipeline,
                 phrases if args.stdin else latest(phrases),

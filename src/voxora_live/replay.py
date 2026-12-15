@@ -43,9 +43,17 @@ def voice_end(pcm, threshold):
     raise ValueError("expected an audible phrase")
 
 
-def measure(session, reader, threshold, vad="silero", overlap_ms=DEFAULT_OVERLAP_MS):
+def measure(
+    session,
+    reader,
+    threshold,
+    vad="silero",
+    overlap_ms=DEFAULT_OVERLAP_MS,
+    *,
+    low_latency=False,
+):
     delays = []
-    source = split(reader, threshold, vad, overlap_ms)
+    source = split(reader, threshold, vad, overlap_ms, low_latency=low_latency)
     for item, shared, pending in transcribe(session, latest(source)):
         offset, pcm = item[:2]
         start = time.monotonic()
@@ -88,7 +96,14 @@ def main():
     try:
         with wave.open(args.wav, "rb") as wav:
             session = build_session(args)
-            measure(session, PacedWave(wav), args.threshold, args.vad, args.overlap_ms)
+            measure(
+                session,
+                PacedWave(wav),
+                args.threshold,
+                args.vad,
+                args.overlap_ms,
+                low_latency=args.low_latency,
+            )
     except (OSError, RuntimeError, ValueError, wave.Error) as exc:
         parser.exit(1, f"replay: {exc}\n")
 

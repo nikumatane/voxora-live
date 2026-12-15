@@ -31,7 +31,8 @@ final class LiveSession: ObservableObject {
     func clear() { captions.removeAll() }
 
     func start(bundleID: String, source: String, target: String,
-               bilingual: Bool, overlay: Bool, threshold: Int, context: Bool = true) {
+               bilingual: Bool, overlay: Bool, threshold: Int, context: Bool = true,
+               lowLatency: Bool = false) {
         guard process == nil else { return }
         guard !bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             phase = .failed
@@ -41,6 +42,7 @@ final class LiveSession: ObservableObject {
         var args = ["--app", bundleID, "--source", source, "--target", target,
                     "--asr-device", "mps", "--threshold", String(threshold)]
         if context && source != target { args.append("--context") }
+        if lowLatency { args.append("--low-latency") }
         if bilingual { args.append("--bilingual") }
         if overlay { args.append("--overlay") }
         transcribing = source == target

@@ -62,6 +62,8 @@ open "build/Voxora Live.app"
 
 「参考前文」在 Mac 窗口中默认开启。翻译时可参考同语种的上一句原文，帮助理解省略和指代。如果译文反复复述上一句，可先停止翻译，关闭「参考前文」后再开始逐句翻译。选定同语种转写时隐藏此开关。命令行默认逐句翻译，按需添加 `--context`。
 
+「字幕响应」默认选「标准」。如果觉得字幕出现得慢，停止采集后切到「低延迟」再开始。它会在较短的停顿处提前送出音频，保留所选模型和识别精度设置。短暂停顿也可能在句中出现，发现拆句影响理解时可切回「标准」。这个选项只影响实时字幕。
+
 关闭「悬浮字幕」后只在控制窗口显示。「低音量模式」使用阈值 45，背景噪声较大时可关掉，恢复阈值 180。
 
 打开窗口时不启动采集。实时模式不保存音频或字幕文件。
@@ -149,6 +151,7 @@ voxora-live --system --target zh --overlay
 python -m voxora_live.replay sample.wav --asr-device mps --source ja --context --threshold 45 --vad rms
 python -m voxora_live.replay sample.wav --asr-device mps --source ja --context --threshold 45 --overlap-ms 0
 python -m voxora_live.replay sample.wav --asr-device mps --source ja --context --threshold 45
+python -m voxora_live.replay sample.wav --asr-device mps --source ja --context --threshold 45 --low-latency
 ```
 
 标准输出为每段的 JSON 数据，不包含语音文本。标准错误汇总有字幕的片段数、延迟中位数和最大值。模型装载结束后开始计时。
@@ -160,10 +163,11 @@ python -m voxora_live.replay sample.wav --asr-device mps --source ja --context -
 
 ## 延迟与边界
 
-Mac 控制窗口、终端和回放工具默认启用流式 Silero VAD。请同时更新 Core 和 Live。检测器在 CPU 上使用 faster-whisper 自带的模型，无需额外下载。每 32 毫秒检测一次人声，保留最多 320 毫秒的开头音频。独立短句等待约 640 毫秒停顿，较长的句子缩短到 256 或 160 毫秒。连续讲话约 5 秒会强制切分。
+Mac 控制窗口、终端和回放工具默认启用流式 Silero VAD。请同时更新 Core 和 Live。检测器在 CPU 上使用 faster-whisper 自带的模型，无需额外下载。每 32 毫秒检测一次人声，保留最多 320 毫秒的开头音频。标准模式下，独立短句等待约 640 毫秒停顿，较长的句子缩短到 256 或 160 毫秒。连续讲话约 5 秒会强制切分。
 
 强制切分后，紧接着的下一段会带上前一段末尾最多 960 毫秒的音频。Core 在翻译前用原文和词级时间戳去掉已覆盖的重复开头。长停顿后不再复用。发音相近、识别结果变化和翻译补全仍会造成错词或重复。
 
+- `--low-latency` 仅搭配 Silero 使用。独立短句的停顿阈值缩短到 448 毫秒，达到 2 秒的发言缩短到 96 毫秒。强制切段后的短续句仍等 256 毫秒。没有停顿时仍可能等到约 5 秒才提交。
 - `--overlap-ms 0` 仅启用 Silero，关闭重叠和去重。可调范围为 0–1500 毫秒。
 - `--vad rms` 恢复按音量分段，使用 20 毫秒帧和 400 毫秒静音，关闭跨段重叠。持续配乐可能使其频繁达到 5 秒上限。
 - `--threshold` 默认 180。Silero 模式仅用它检查人声起点。音量小导致漏句时可尝试 `--threshold 45`。低电平片段在识别前最多放大 12 倍。
