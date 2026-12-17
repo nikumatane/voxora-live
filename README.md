@@ -33,9 +33,31 @@ native/build-macos.sh
 open "build/Voxora Live.app"
 ```
 
-构建脚本编译并在本机临时签名，默认使用本仓库的 `.venv/bin/voxora-live`，也可用 `VOXORA_LIVE` 指定其他环境的可执行文件。虚拟环境的路径会写入应用包，移动环境后需要重新构建。应用仍依赖本机的 Python 环境。
+构建脚本默认在本机临时签名，使用本仓库的 `.venv/bin/voxora-live`，也可用 `VOXORA_LIVE` 指定其他环境的可执行文件。虚拟环境的路径会写入应用包，移动环境后需要重新构建。应用仍依赖本机的 Python 环境。
 
 原声和目标语言菜单共用 Core 的语言目录。构建时由选定的引擎执行 `voxora-live languages --json`，将目录写入应用内的 `Contents/Resources/languages.json`。窗口启动时只读取该资源，无需额外启动 Python 查询语言。Core 增加语种后，更新相同环境中的 Core 并重新构建应用即可。
+
+### 让更新后的应用延续授权
+
+临时签名与具体构建绑定。即使应用名和 Bundle ID 相同，macOS 也可能拒绝将旧授权用于更新后的程序。只修改可编辑安装的 Python 代码时，一般重启 Live 即可，语言目录、路径或原生界面改变时再重新构建。
+
+长期在本机开发，建议先在 [Xcode 的账户设置](https://developer.apple.com/documentation/xcode/sharing-your-teams-signing-certificates) 中为自己的团队创建 Apple Development 身份。若准备在 Mac App Store 以外分发，可采用 Developer ID Application。签名本身不包含独立打包或公证。两种身份的默认签名要求可能不同，请为同一安装持续使用同一团队和签名类型。
+
+首次从临时签名迁移时，在新目录构建。把下方占位内容换成自己的完整签名身份名称或证书指纹。脚本使用指定的身份依次签名音频辅助程序和主应用。指定身份不可用时构建失败，不会退回临时签名。
+
+```sh
+export VOXORA_SIGN_IDENTITY='Apple Development: 你的完整签名身份'
+native/build-macos.sh build-signed
+open "build-signed/Voxora Live.app"
+```
+
+首次切换身份可能仍需重新授权一次。后续沿用上述身份和安装位置。若输出目录中已有 Voxora Live，脚本会先构建候选版本并检查完整性，再用旧版的[指定要求（Designated Requirement）](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)分别校验主程序和辅助程序。校验失败将保留旧版，使用新的输出目录可独立试用候选版本。签名兼容不代表用户已授权，系统权限仍由 macOS 管理。
+
+也可在替换已安装的应用前单独运行只读检查。参数顺序是已安装版本在前，候选版本在后。
+
+```sh
+native/check-update.sh "/Applications/Voxora Live.app" "build-signed/Voxora Live.app"
+```
 
 ### 在窗口中选择和下载模型
 
@@ -195,6 +217,9 @@ swiftc -parse-as-library native/ModelStore.swift native/FileJob.swift native/Liv
 build/test-file
 swiftc -parse-as-library native/ModelStore.swift native/tests/ModelStoreTests.swift -o build/test-model-store
 build/test-model-store
+native/tests/BuildSigningTests.sh
 ```
+
+签名回归测试需要可执行的 `voxora-live`，使用临时目录和临时签名，验证兼容更新及拒绝不兼容更新时保留原应用。不会启动采集、申请隐私权限或使用个人签名身份。
 
 单测覆盖人声门限、停顿、强制切分、尾音重叠、异常输入、实时积压和双语输出。已在 Apple Silicon 上用独立测试应用验证指定应用采集、英日混合转中文、浮窗更新及自动隐藏。在原生 macOS 全屏 AVPlayer 测试中，窗口层级检查确认字幕覆盖视频。其他播放器、浏览器全屏和长期运行仍需更多验证。

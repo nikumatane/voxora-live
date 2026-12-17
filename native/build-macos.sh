@@ -3,9 +3,12 @@
 set -eu
 src="${0:A:h}"
 out="${1:-$src/../build}"
-app="$out/Voxora Live.app"
-bin="$app/Contents/MacOS"
-plist="$app/Contents/Info.plist"
+destination="$out/Voxora Live.app"
+identity=${VOXORA_SIGN_IDENTITY-"-"}
+[[ -n "$identity" ]] || { echo "VOXORA_SIGN_IDENTITY 不能为空。" >&2; exit 1; }
+if [[ "$identity" == "-" ]]; then
+    echo "本地临时签名，原生程序更新后可能需要重新授权。" >&2
+fi
 engine="${VOXORA_LIVE:-$src/../.venv/bin/voxora-live}"
 [[ -x "$engine" ]] || { echo "Missing engine: $engine" >&2; exit 1; }
 languages=$("$engine" languages --json) || {
@@ -13,6 +16,13 @@ languages=$("$engine" languages --json) || {
     exit 1
 }
 
+# Finish signing and checking the candidate before touching an existing app.
+mkdir -p "$out"
+stage=$(mktemp -d "$out/.voxora-build.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+app="$stage/Voxora Live.app"
+bin="$app/Contents/MacOS"
+plist="$app/Contents/Info.plist"
 mkdir -p "$bin" "$app/Contents/Resources"
 print -r -- "$languages" > "$app/Contents/Resources/languages.json"
 flags=(-target arm64-apple-macosx13.0 -swift-version 5 -O -parse-as-library)
@@ -38,7 +48,17 @@ if [[ -n "${VOXORA_MODELS:-}" ]]; then
     plutil -insert VoxoraPaths.VOXORA_MODELS -string "${VOXORA_MODELS:a}" "$plist"
 fi
 
-codesign --force --sign - "$bin/voxora-mac"
-codesign --force --sign - "$app"
+codesign --force --sign "$identity" --identifier com.nikumatane.voxora.live.capture "$bin/voxora-mac"
+codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
-echo "Built: ${app:a}"
+if [[ -e "$destination" ]]; then
+    "$src/check-update.sh" "$destination" "$app"
+    swift -e '
+        import Foundation
+        let urls = CommandLine.arguments.dropFirst().map { URL(fileURLWithPath: $0) }
+        _ = try FileManager.default.replaceItemAt(urls[0], withItemAt: urls[1])
+    ' "${destination:a}" "${app:a}"
+else
+    mv "$app" "$destination"
+fi
+echo "Built: ${destination:a}"
