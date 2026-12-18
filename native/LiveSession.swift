@@ -12,6 +12,39 @@ final class LiveSession: ObservableObject {
         let startMS: Int
     }
 
+    struct BatchMetric: Decodable {
+        let index, cues, dropped: Int
+        let wait_ms, total_ms, vad_ms, first_ms, other_ms: Double?
+        let queue_ms, prep_ms, asr_setup_ms, asr_decode_ms, mt_ms, output_ms: Double
+    }
+
+    struct CaptureMetric: Decodable {
+        let capture_ms: Double?
+        let pcm_ms: Double
+    }
+
+    private enum Metric: Decodable {
+        case batch(BatchMetric), capture(CaptureMetric), overlay(Double), ignored
+
+        private enum Key: String, CodingKey { case event, received_ns, submitted_ns }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: Key.self)
+            switch try fields.decode(String.self, forKey: .event) {
+            case "batch":
+                self = .batch(try BatchMetric(from: decoder))
+            case "capture":
+                self = .capture(try CaptureMetric(from: decoder))
+            case "overlay":
+                let start = try fields.decode(UInt64.self, forKey: .received_ns)
+                let end = try fields.decode(UInt64.self, forKey: .submitted_ns)
+                self = end >= start ? .overlay(Double(end - start) / 1e6) : .ignored
+            default:
+                self = .ignored
+            }
+        }
+    }
+
     private struct Record: Decodable {
         let source_text: String?
         let target_text: String
@@ -21,6 +54,9 @@ final class LiveSession: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var message = "选择要翻译的应用"
     @Published private(set) var captions: [Caption] = []
+    @Published private(set) var metrics: [BatchMetric] = []
+    @Published private(set) var captureMetric: CaptureMetric?
+    @Published private(set) var overlayMS: Double?
     @Published private(set) var fileJob: FileJob?
     @Published private(set) var fileResult: FileJob?
     @Published private(set) var fileNotice: (text: String, error: Bool)?
@@ -28,7 +64,23 @@ final class LiveSession: ObservableObject {
     private var diagnostic = ""
     private var transcribing = false
 
-    func clear() { captions.removeAll() }
+    var latencySummary: (count: Int, p50: Double, p95: Double)? {
+        let times = metrics.compactMap(\.total_ms).sorted()
+        guard !times.isEmpty else { return nil }
+        func percentile(_ fraction: Double) -> Double {
+            let position = Double(times.count - 1) * fraction
+            let lower = Int(position), upper = Int(ceil(position))
+            return times[lower] + (times[upper] - times[lower]) * (position - Double(lower))
+        }
+        return (times.count, percentile(0.50), percentile(0.95))
+    }
+
+    func clear() {
+        captions.removeAll()
+        metrics.removeAll()
+        captureMetric = nil
+        overlayMS = nil
+    }
 
     func start(bundleID: String, source: String, target: String,
                bilingual: Bool, overlay: Bool, threshold: Int, context: Bool = true,
@@ -180,6 +232,26 @@ final class LiveSession: ObservableObject {
 
     private func receive(_ line: Data, isError: Bool) {
         if isError {
+            // Ignore unrelated or malformed metric events without masking actual diagnostics.
+            let prefix = "voxora-metrics: ".utf8
+            if line.starts(with: prefix) {
+                guard fileJob == nil, let metric = try? JSONDecoder().decode(
+                    Metric.self, from: line.dropFirst(prefix.count)
+                ) else { return }
+                switch metric {
+                case .batch(let batch):
+                    guard batch.cues > 0 else { return }
+                    if metrics.count == 100 { metrics.removeFirst() }
+                    metrics.append(batch)
+                case .capture(let latest):
+                    captureMetric = latest
+                case .overlay(let elapsed):
+                    overlayMS = elapsed
+                case .ignored:
+                    break
+                }
+                return
+            }
             let text = String(decoding: line, as: UTF8.self)
             if fileJob != nil {
                 if text.hasPrefix("voxora-live:") || !diagnostic.hasPrefix("voxora-live:") {

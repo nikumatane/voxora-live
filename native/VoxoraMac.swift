@@ -2,18 +2,76 @@
 import AppKit
 import ScreenCaptureKit
 
+private let timingEnabled = ProcessInfo.processInfo.environment["VOXORA_TIMING"] == "1"
+private let metrics = DispatchQueue(label: "voxora.metrics")
+
+private func report(_ event: [String: Any]) {
+    metrics.async {
+        guard let json = try? JSONSerialization.data(withJSONObject: event) else { return }
+        var line = Data("voxora-metrics: ".utf8)
+        line.append(json)
+        line.append(10)
+        FileHandle.standardError.write(line)
+    }
+}
+
+// Only accessed on the serial audio callback queue. Use emitted sample counts
+// for the PCM timeline, even if the host timestamps are missing or discontinuous.
+struct CaptureTiming {
+    private var frames = 0
+    private var lastReport = 0
+    private var count = 0
+    private var valid = 0
+    private var captureMS = 0.0
+    private var pcmMS = 0.0
+
+    mutating func record(pts: CMTime, callback: CMTime, samples: Int,
+                         pcmNS: UInt64) -> [String: Any]? {
+        frames += samples
+        count += 1
+        pcmMS += Double(pcmNS) / 1e6
+        var endNS: Int64?
+        if pts.isNumeric, pts.epoch == 0, pts.value >= 0 {
+            let end = pts + CMTime(value: Int64(samples), timescale: 16_000)
+            let delay = (callback - end).seconds
+            // Reject future timestamps and apparent clock mismatches (>10 s).
+            if (0...10).contains(delay) {
+                endNS = end.convertScale(1_000_000_000, method: .default).value
+                captureMS += delay * 1000
+                valid += 1
+            }
+        }
+        guard lastReport == 0 || frames - lastReport >= 16_000 else { return nil }
+        let event: [String: Any] = [
+            "event": "capture", "samples": count, "valid_samples": valid,
+            "capture_ms": valid > 0 ? captureMS / Double(valid) : NSNull(),
+            "pcm_ms": pcmMS / Double(count), "end_ms": frames / 16,
+            "end_ns": endNS as Any,
+        ]
+        lastReport = frames
+        count = 0
+        valid = 0
+        captureMS = 0
+        pcmMS = 0
+        return event
+    }
+}
+
 private func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data(("voxora-mac: " + message + "\n").utf8))
     exit(1)
 }
 
 private final class AudioSink: NSObject, SCStreamOutput, SCStreamDelegate {
+    private var timing = CaptureTiming()
+
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         fail(error.localizedDescription)
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer,
                 of type: SCStreamOutputType) {
+        let callback = timingEnabled ? CMClockGetTime(CMClockGetHostTimeClock()) : .invalid
         guard type == .audio, sample.isValid, sample.dataReadiness == .ready,
               sample.numSamples > 0 else { return }
         guard let format = sample.formatDescription?.audioStreamBasicDescription,
@@ -24,6 +82,7 @@ private final class AudioSink: NSObject, SCStreamOutput, SCStreamDelegate {
             fail("Expected mono float32 audio at 16 kHz from ScreenCaptureKit.")
         }
         do {
+            let start = timingEnabled ? DispatchTime.now().uptimeNanoseconds : 0
             try sample.withAudioBufferList { buffers, _ in
                 guard let audio = buffers.first, let bytes = audio.mData else { return }
                 let floats = UnsafeBufferPointer(
@@ -31,6 +90,13 @@ private final class AudioSink: NSObject, SCStreamOutput, SCStreamDelegate {
                     count: Int(audio.mDataByteSize) / MemoryLayout<Float>.size)
                 let pcm = floats.map { Int16(max(-32768, min(32767, $0 * 32768))).littleEndian }
                 try pcm.withUnsafeBytes { try FileHandle.standardOutput.write(contentsOf: Data($0)) }
+                if timingEnabled {
+                    let elapsed = DispatchTime.now().uptimeNanoseconds - start
+                    if let event = timing.record(pts: sample.presentationTimeStamp, callback: callback,
+                                                 samples: pcm.count, pcmNS: elapsed) {
+                        report(event)
+                    }
+                }
             }
         } catch {
             fail(error.localizedDescription)
@@ -86,7 +152,7 @@ private final class SubtitlePanel {
         panel.contentView?.addSubview(label)
     }
 
-    func show(_ text: String) {
+    func show(_ text: String, index: Int, receivedNS: UInt64) {
         guard let screen = NSScreen.main?.visibleFrame else { return }
         let width = min(980, screen.width * 0.82)
         label.stringValue = text
@@ -96,6 +162,11 @@ private final class SubtitlePanel {
                               width: width, height: height + 24), display: true)
         label.frame = NSRect(x: 20, y: 12, width: width - 40, height: height)
         panel.orderFrontRegardless()
+        if timingEnabled && !text.isEmpty {
+            let submitted = DispatchTime.now().uptimeNanoseconds
+            report(["event": "overlay", "index": index, "received_ns": receivedNS,
+                    "submitted_ns": submitted, "visible": panel.isVisible])
+        }
         expiry?.invalidate()
         expiry = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
             DispatchQueue.main.async { self?.panel.orderOut(nil) }
@@ -103,7 +174,9 @@ private final class SubtitlePanel {
     }
 }
 
+#if !VOXORA_TIMING_TESTS
 @main
+#endif
 struct VoxoraMac {
     @MainActor
     static func main() {
@@ -118,7 +191,10 @@ struct VoxoraMac {
                     // The CLI owns this process. EOF on its control pipe stops capture.
                     await Task.detached { while readLine() != nil {} }.value
                     try await stream.stopCapture()
-                    withExtendedLifetime(sink) { exit(0) }
+                    withExtendedLifetime(sink) {
+                        if timingEnabled { metrics.async { exit(0) } }
+                        else { exit(0) }
+                    }
                 } catch {
                     fail(error.localizedDescription)
                 }
@@ -129,10 +205,21 @@ struct VoxoraMac {
             app.setActivationPolicy(.accessory)
             let panel = SubtitlePanel()
             DispatchQueue.global().async {
+                var index = 0
                 while let text = readLine() {
-                    DispatchQueue.main.async { panel.show(text) }
+                    let received = timingEnabled ? DispatchTime.now().uptimeNanoseconds : 0
+                    if !text.isEmpty { index += 1 }
+                    DispatchQueue.main.async { [index] in
+                        panel.show(text, index: index, receivedNS: received)
+                    }
                 }
-                DispatchQueue.main.async { NSApplication.shared.terminate(nil) }
+                DispatchQueue.main.async {
+                    if timingEnabled {
+                        metrics.async { DispatchQueue.main.async { NSApplication.shared.terminate(nil) } }
+                    } else {
+                        NSApplication.shared.terminate(nil)
+                    }
+                }
             }
             app.run()
         default:

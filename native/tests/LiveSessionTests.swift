@@ -19,6 +19,44 @@ struct LiveSessionTests {
             error.write(Data("voxora-mac: App not found\nvoxora-live: capture stopped".utf8))
             exit(1)
         }
+        func metric(_ n: Int, cues: Int = 1, measured: Bool = true, event: String = "batch") {
+            let ms = measured ? String(n) : "null"
+            let json = """
+            {"event":"\(event)","index":\(n),"cues":\(cues),"wait_ms":\(ms),"queue_ms":0.2,\
+            "prep_ms":0.1,"asr_setup_ms":1,"asr_decode_ms":2,"mt_ms":3,"output_ms":0.1,\
+            "total_ms":\(ms),"first_ms":\(ms),"other_ms":0.7,"vad_ms":null,"dropped":2}
+            """
+            error.write(Data("voxora-metrics: \(json)\n".utf8))
+        }
+        func nativeMetrics() {
+            for row in [
+                #"{"event":"capture","capture_ms":6.25,"pcm_ms":0.04}"#,
+                #"{"event":"overlay","received_ns":1000000,"submitted_ns":3000000}"#,
+                #"{"event":"overlay","received_ns":3000000,"submitted_ns":4250000}"#,
+                #"{"event":"overlay","received_ns":3000000,"submitted_ns":1}"#,
+            ] {
+                error.write(Data("voxora-metrics: \(row)\n".utf8))
+            }
+        }
+        if args[1] == "test.metrics-failure" {
+            error.write(Data("model load failed\nvoxora-metrics: bad json\n".utf8))
+            metric(1, event: "summary")
+            exit(1)
+        }
+        if args[1] == "test.metrics" {
+            for n in 1...102 { metric(n) }
+            metric(103, measured: false)
+            metric(104, cues: 0)
+            metric(105, event: "summary")
+            nativeMetrics()
+            error.write(Data("voxora-metrics: {\"event\":\"capture\",\"capture_ms\":null,\"pcm_ms\":0.03}\n".utf8))
+            exit(0)
+        }
+        if args[1] == "test.bilingual" {
+            nativeMetrics()
+            metric(816, cues: 2)
+        }
+        if args[1] == "test.low-latency" { metric(1, measured: false) }
         error.write(Data("voxora-mac: capture ready\n".utf8))
         // Exceed the pipe buffer to exercise concurrent stdout and stderr reads.
         error.write(Data((String(repeating: "x", count: 100_000) + "\n").utf8))
@@ -62,21 +100,42 @@ struct LiveSessionTests {
         start("test.missing")
         await expect(.failed)
         precondition(session.message.contains("App not found"))
+        start("test.metrics-failure")
+        await expect(.failed)
+        precondition(session.message.contains("model load failed") && session.metrics.isEmpty)
+
+        start("test.metrics")
+        await expect(.idle)
+        precondition(session.metrics.count == 100 && session.metrics.first?.index == 4)
+        precondition(session.metrics.last?.index == 103 && session.metrics.last?.wait_ms == nil)
+        precondition(session.metrics.last?.dropped == 2 && session.metrics.last?.queue_ms == 0.2)
+        precondition(session.captureMetric?.capture_ms == nil && session.captureMetric?.pcm_ms == 0.03)
+        precondition(session.overlayMS == 1.25)
+        let summary = session.latencySummary!
+        precondition(summary.count == 99 && summary.p50 == 53 && abs(summary.p95 - 97.1) < 0.001)
+        session.clear()
+        precondition(session.metrics.isEmpty && session.latencySummary == nil)
+        precondition(session.captureMetric == nil && session.overlayMS == nil)
 
         start("test.bilingual")
         precondition(session.phase == .starting)
         await expect(.running, rows: true)
         precondition(session.captions.count == 50 && session.captions.first?.startMS == 1)
         precondition(session.captions.last?.source == "Hello" && session.captions.last?.target == "你好")
-        session.clear()
-        precondition(session.captions.isEmpty)
         session.stop()
         precondition(session.phase == .stopping)
         await expect(.idle)
+        precondition(session.metrics.count == 1 && session.latencySummary?.p95 == 816)
+        precondition(session.metrics.last?.first_ms == 816 && session.metrics.last?.other_ms == 0.7)
+        precondition(session.captureMetric?.capture_ms == 6.25 && session.overlayMS == 1.25)
 
         session.start(bundleID: "test.low-latency", source: "en", target: "zh",
                       bilingual: true, overlay: false, threshold: 45, lowLatency: true)
         await expect(.running, rows: true)
+        precondition(session.metrics.count == 1 && session.latencySummary == nil)
+        precondition(session.captureMetric == nil && session.overlayMS == nil)
+        session.clear()
+        precondition(session.captions.isEmpty && session.metrics.isEmpty)
         session.stop()
         await expect(.idle)
 

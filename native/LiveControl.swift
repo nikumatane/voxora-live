@@ -57,6 +57,7 @@ struct LiveControl: View {
     @ObservedObject var models: ModelStore
     let languages: CaptionLanguages
     @State private var showModels = false
+    @State private var showMetrics = false
     @State private var confirmReplacement = false
     @State private var invalidDrop = false
     @State private var hovering = false
@@ -317,9 +318,20 @@ struct LiveControl: View {
                               ? "导出上次结果" : "导出 SRT", systemImage: "square.and.arrow.up")
                     }.disabled(active || session.fileResult == nil)
                 } else {
+                    Button { showMetrics = true } label: {
+                        let text = session.metrics.last?.total_ms.map { String(format: "%.0f ms", $0) }
+                        Label(text ?? "耗时", systemImage: "speedometer").monospacedDigit()
+                    }
+                    .buttonStyle(.borderless)
+                    .help("查看实时字幕的估算延迟和各环节耗时")
+                    .popover(isPresented: $showMetrics) { LiveMetricsView(session: session) }
                     Button { session.clear() } label: {
                         Label("清空", systemImage: "trash")
-                    }.buttonStyle(.borderless).disabled(captions.isEmpty)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(captions.isEmpty && session.metrics.isEmpty &&
+                              session.captureMetric == nil && session.overlayMS == nil)
+                    .help("清空字幕预览和耗时记录")
                 }
             }
             Group {
@@ -418,5 +430,80 @@ struct LiveControl: View {
                 Text(active ? "仅采集所选应用" : "未采集音频").fixedSize()
             }
         }.font(.callout).foregroundStyle(.secondary)
+    }
+}
+
+struct LiveMetricsView: View {
+    @ObservedObject var session: LiveSession
+
+    private func timing(_ name: String, _ ms: Double) -> some View {
+        HStack {
+            Text(name).foregroundStyle(.secondary)
+            Spacer()
+            Text(String(format: ms > 0 && ms < 1 ? "%.2f ms" : "%.1f ms", ms))
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("实时字幕耗时", systemImage: "speedometer").font(.headline)
+                Spacer()
+                if let batch = session.metrics.last {
+                    Text("累计丢段 \(batch.dropped)").foregroundStyle(.secondary)
+                }
+            }
+            if let batch = session.metrics.last {
+                if let summary = session.latencySummary {
+                    HStack {
+                        Text("P50  " + String(format: "%.0f ms", summary.p50))
+                        Spacer()
+                        Text("P95  " + String(format: "%.0f ms", summary.p95))
+                    }.font(.headline).foregroundStyle(.indigo)
+                    Text("最近 \(session.metrics.count) 批，其中 \(summary.count) 批可估算延迟")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Divider()
+                HStack {
+                    Text("最近一批 · \(batch.cues) 条字幕")
+                    Spacer()
+                    if batch.cues > 1, let first = batch.first_ms {
+                        Text(String(format: "首条 %.0f ms", first)).foregroundStyle(.secondary)
+                    }
+                    if let total = batch.total_ms { Text(String(format: "整批 %.0f ms", total)) }
+                }.fontWeight(.semibold)
+                VStack(spacing: 3) {
+                    if let wait = batch.wait_ms { timing("等待断句", wait) }
+                    timing("排队", batch.queue_ms)
+                    timing("音频预处理", batch.prep_ms)
+                    timing("识别准备", batch.asr_setup_ms)
+                    timing("语音解码", batch.asr_decode_ms)
+                    timing("翻译", batch.mt_ms)
+                    timing("输出", batch.output_ms)
+                    if let other = batch.other_ms { timing("其他", other) }
+                }
+            } else {
+                Text("收到实时字幕后显示耗时。仅在本机内存中保留最近 100 批有字幕的记录。")
+                    .foregroundStyle(.secondary)
+            }
+            if session.metrics.last?.vad_ms != nil || session.captureMetric != nil || session.overlayMS != nil {
+                Divider()
+                Text("单独计时 · 不累加到 P50 / P95").fontWeight(.semibold)
+                VStack(spacing: 3) {
+                    if let capture = session.captureMetric {
+                        if let delay = capture.capture_ms, delay >= 0 { timing("采集延迟（近 1 秒均值）", delay) }
+                        timing("写入 PCM（近 1 秒均值）", capture.pcm_ms)
+                    }
+                    if let vad = session.metrics.last?.vad_ms { timing("人声检测（与收音重叠）", vad) }
+                    if let overlay = session.overlayMS { timing("最近浮窗接收到 AppKit 提交", overlay) }
+                }
+            }
+            if !session.metrics.isEmpty {
+                Text("延迟从最后一帧人声估算至整批字幕发出，未计入屏幕绘制。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .font(.callout).monospacedDigit().padding(16).frame(width: 344)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

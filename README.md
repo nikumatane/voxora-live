@@ -167,6 +167,34 @@ voxora-live --system --target zh --overlay
 
 采集启动后终端会提示 `capture ready`。在 Apple Silicon 上，可为上述命令添加 `--asr-device mps` 启用实验性 Metal 加速。需要参考同语种上一句时加 `--context`，使用这些选项前请同步更新 Core。
 
+## 查看实时耗时
+
+同步更新 Core 和 Live 后，实时模式默认在本机计时。新版 Mac 窗口的字幕预览旁有「耗时」按钮，收到第一批字幕后会显示毫秒数。点开可查看最近一批的分项、累计丢段和最近 100 批有字幕记录的 P50、P95。分位数在排序后的相邻值之间线性插值。停止后仍可查看，清空预览或开始下一次实时采集时重置。窗口只在内存里保留统计，不上传音频、文字或指标。
+
+终端的字幕 JSON 仍走标准输出。带有 `voxora-metrics: ` 前缀的单行 JSON 走标准错误，无字幕正文、音频和应用名称。需要自己保存数值时，在 macOS 的 zsh 或 bash 里使用下方命令。它只收集指标，其他诊断仍会显示。实时命令和回放命令都支持 `--no-metrics`。文件转 SRT 的进度协议保持不变。
+
+```sh
+voxora-live --app com.apple.Safari --source ja --target zh --overlay --asr-device mps \
+  2> >(awk '/^voxora-metrics: / {sub(/^voxora-metrics: /,""); print; next} {print > "/dev/stderr"}' > timings.jsonl)
+```
+
+| 事件 | 字段 | 计时口径 |
+| --- | --- | --- |
+| startup、splitter | `model_load_ms`、`vad_load_ms` | 创建推理管线和初始化分段器，单列，首次推理仍可能有额外开销 |
+| capture | `capture_ms`、`pcm_ms` | ScreenCaptureKit 每块音频末尾到回调，以及转换 PCM 并写入管道的平均耗时。首块单报，后续约每秒汇总一次。时钟不可信时采集延迟为空 |
+| batch | `vad_ms`、`wait_ms` | 前者累计本段逐帧检测的计算，包含收音期间的工作。后者从收到最后一个人声帧到分段就绪，包含尾部静音。两者有重叠 |
+| batch | `queue_ms`、`prep_ms` | 分段就绪到开始处理，以及音量调整和样本转换 |
+| batch | `asr_setup_ms`、`asr_decode_ms` | Whisper 同步调用（含自动语言检测等）及随后迭代结果时的计算。后者可能含音频编码、解码、词对齐，不含翻译和调用方等待 |
+| batch | `mt_ms`、`mt_calls` | 本批所有翻译的累计耗时和次数，纯转写时均为零 |
+| batch | `output_ms`、`other_ms` | 格式化、刷新字幕与写浮窗管道的耗时，以及剩余的分段处理等开销 |
+| batch | `first_ms`、`total_ms` | 从收到最后一帧人声，到发出第一条字幕、发完整批字幕。无字幕或没有可靠的人声帧时间时为空 |
+| batch | `index`、`cues`、`dropped` | 已处理批次序号、字幕条数、截至本批完成时的累计丢段数 |
+| overlay | `index`、`received_ns`、`submitted_ns` | 按 `batch.overlay_index` 关联，后两个时间戳之差为浮窗读取到 AppKit 提交的时间。实际屏幕刷新另有延迟 |
+
+`total_ms` 约等于等待断句、排队、预处理、识别准备、识别迭代、翻译、输出和其他耗时之和。它不含系统采集和屏幕绘制。每段独立计算总耗时后再求分位数，不能把各阶段的 P50 相加。强制切段时，最后一帧人声可能落在一句话中间。静音、配乐、连续对白也会影响 VAD 边界。对未按原速输入的 `--stdin`，这些数值只能反映处理过程，不能估计观看延迟。RMS 模式没有逐帧到达时间，仍会报告模型分项。
+
+macOS 实时采集使用同机单调时钟，单位为纳秒。供离线核对时，`capture.end_ms` 对应累计送出的音频长度，`end_ns` 对应这块音频末尾的系统时间。若音频时间戳连续，可用最近一次有效采样估算 `batch.voice_end_ms` 对应的系统时间，再与 `batch.voice_ns`（人声帧读入）、`overlay_write_ns`（开始写浮窗）、`overlay.submitted_ns` 对照。按序号关联事件，不依赖进程间日志的先后顺序。
+
 ## 不录音也能复测延迟
 
 提供一段 16 kHz 单声道 PCM16 WAV，程序按原速向 Live 的分段、队列和推理模块送入样本。不会播放声音或申请录制权限。默认使用 Live 选中的模型。对照时保持音量、语言和模型相同。
@@ -178,7 +206,7 @@ python -m voxora_live.replay sample.wav --asr-device mps --source ja --context -
 python -m voxora_live.replay sample.wav --asr-device mps --source ja --context --threshold 45 --low-latency
 ```
 
-标准输出为每段的 JSON 数据，不包含语音文本。标准错误汇总有字幕的片段数、延迟中位数和最大值。模型装载结束后开始计时。
+标准输出为每段的 JSON 数据，不包含语音文本。标准错误汇总有字幕的片段数、延迟中位数和最大值。模型装载结束后开始计时。默认在每行中附带上述 batch 字段，首条与整批统计到模型返回结果为止，回放没有浮窗，输出耗时为零。回放的 `delay_ms` 用 WAV 的播放时钟计算，包含读入调度偏差，可能与 `total_ms` 略有不同。
 
 - `voice_end_ms` 记录 Silero 检测到的最后一帧人声结束时间，旧版 RMS 模式用最后超过音量门限的帧。两者估算的句尾可能不同。比较观看延迟时应独立标注相同发言的句尾，并匹配对应的字幕。
 - `reason` 为停顿（pause）、到达时长上限（len）、输入结束（eof）或旧版分段（rms）。`overlap_ms` 为与上一段实际共享的音频长度。
@@ -217,6 +245,8 @@ swiftc -parse-as-library native/ModelStore.swift native/FileJob.swift native/Liv
 build/test-file
 swiftc -parse-as-library native/ModelStore.swift native/tests/ModelStoreTests.swift -o build/test-model-store
 build/test-model-store
+swiftc -parse-as-library -DVOXORA_TIMING_TESTS native/VoxoraMac.swift native/tests/CaptureTimingTests.swift -o build/test-capture-timing
+build/test-capture-timing
 native/tests/BuildSigningTests.sh
 ```
 
