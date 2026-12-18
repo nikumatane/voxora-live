@@ -15,6 +15,7 @@ from voxora_live.stream import (
     _audible,
     latest,
 )
+from voxora_live.timing import Monitor, emit
 
 
 class PacedWave:
@@ -51,32 +52,50 @@ def measure(
     overlap_ms=DEFAULT_OVERLAP_MS,
     *,
     low_latency=False,
+    timed=False,
 ):
     delays = []
-    source = split(reader, threshold, vad, overlap_ms, low_latency=low_latency)
-    for item, shared, pending in transcribe(session, latest(source)):
+    monitor = Monitor() if timed else None
+    init = time.monotonic_ns()
+    source = split(
+        reader, threshold, vad, overlap_ms, low_latency=low_latency, timed=timed
+    )
+    if timed:
+        emit(event="splitter", vad_load_ms=(time.monotonic_ns() - init) / 1e6)
+    queued = latest(source, on_drop=monitor.drop if monitor else None)
+    for index, (item, shared, pending) in enumerate(transcribe(session, queued), 1):
         offset, pcm = item[:2]
         start = time.monotonic()
-        cues = list(pending)
+        count = 0
+        for _ in pending:
+            count += 1
+            if timed and count == 1:
+                item.timing.first_ns = time.monotonic_ns()
         now = time.monotonic()
+        record = (
+            item.timing.record(item, shared, index, count, monitor.dropped)
+            if timed
+            else {}
+        )
         end = (
             item.voice_end_ms
-            if isinstance(item, Phrase)
+            if isinstance(item, Phrase) and item.voice_end_ms is not None
             else offset + voice_end(pcm, threshold)
         )
         delay = round((now - reader.start) * 1000) - end
-        if cues:
+        if count:
             delays.append(delay)
         print(
             json.dumps(
                 {
+                    **record,
                     "offset_ms": offset,
                     "reason": item.reason if isinstance(item, Phrase) else "rms",
                     "overlap_ms": shared,
                     "voice_end_ms": end,
                     "compute_ms": round((now - start) * 1000),
-                    "delay_ms": delay if cues else None,
-                    "cues": len(cues),
+                    "delay_ms": delay if count else None,
+                    "cues": count,
                 }
             ),
             flush=True,
@@ -95,7 +114,10 @@ def main():
     args = parse_options(parser)
     try:
         with wave.open(args.wav, "rb") as wav:
+            start = time.monotonic_ns()
             session = build_session(args)
+            if not args.no_metrics:
+                emit(event="startup", model_load_ms=(time.monotonic_ns() - start) / 1e6)
             measure(
                 session,
                 PacedWave(wav),
@@ -103,6 +125,7 @@ def main():
                 args.vad,
                 args.overlap_ms,
                 low_latency=args.low_latency,
+                timed=not args.no_metrics,
             )
     except (OSError, RuntimeError, ValueError, wave.Error) as exc:
         parser.exit(1, f"replay: {exc}\n")

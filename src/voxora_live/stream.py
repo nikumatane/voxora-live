@@ -3,7 +3,7 @@
 import sys
 from array import array
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from threading import Condition, Thread
 from typing import BinaryIO
 
@@ -62,7 +62,9 @@ def segments(stream: BinaryIO, threshold: int) -> Iterator[tuple[int, bytes]]:
         yield (position - len(pcm)) // BYTES_PER_MS, pcm
 
 
-def latest[T: tuple](source: Iterator[T]) -> Iterator[T]:
+def latest[T: tuple](
+    source: Iterator[T], *, on_drop: Callable[[], None] | None = None
+) -> Iterator[T]:
     """Drain a live source in parallel and keep at most two pending phrases."""
     queue = deque()
     ready = Condition()
@@ -73,6 +75,8 @@ def latest[T: tuple](source: Iterator[T]) -> Iterator[T]:
                 with ready:
                     if len(queue) == 2:
                         discarded = queue.popleft()[0]
+                        if on_drop:
+                            on_drop()
                         print(
                             f"voxora-live: skipping backlog at {discarded} ms",
                             file=sys.stderr,

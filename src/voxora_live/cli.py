@@ -7,17 +7,20 @@ import subprocess
 import sys
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from time import monotonic_ns
 
 from .speech import DEFAULT_OVERLAP_MS, split, transcribe
 from .stream import latest
+from .timing import Monitor, emit
 
 
 @contextmanager
-def helper(*args):
+def helper(*args, timed=False):
     command = [os.environ.get("VOXORA_MAC", "voxora-mac"), *args]
     with subprocess.Popen(
         command,
         stdin=subprocess.PIPE,
+        env={**os.environ, "VOXORA_TIMING": "1" if timed else "0"},
         stdout=subprocess.PIPE if args[0] == "capture" else None,
     ) as child:
         try:
@@ -30,10 +33,15 @@ def helper(*args):
                 child.kill()
 
 
-def render(pipeline, phrases, *, bilingual, overlay=None):
-    for _, _, cues in transcribe(pipeline, phrases):
+def render(pipeline, phrases, *, bilingual, overlay=None, monitor=None):
+    overlay_index = 0
+    for index, (item, shared, cues) in enumerate(transcribe(pipeline, phrases), 1):
+        timing = item.timing if monitor else None
+        count = 0
         sources, targets = [], []
         for cue in cues:
+            start = monotonic_ns() if timing else 0
+            count += 1
             data = {
                 "start_ms": cue.start_ms,
                 "end_ms": cue.end_ms,
@@ -42,6 +50,8 @@ def render(pipeline, phrases, *, bilingual, overlay=None):
             if bilingual:
                 data["source_text"] = cue.source_text
             print(json.dumps(data, ensure_ascii=False), flush=True)
+            if timing and count == 1:
+                timing.first_ns = monotonic_ns()
             if overlay:
                 target = " ".join(cue.target_text.splitlines())
                 targets.append(target)
@@ -49,18 +59,40 @@ def render(pipeline, phrases, *, bilingual, overlay=None):
                     source = " ".join(cue.source_text.splitlines())
                     if source != target:
                         sources.append(source)
+            if timing:
+                timing.output_ms += (monotonic_ns() - start) / 1e6
         if targets:
+            start = monotonic_ns() if timing else 0
+            overlay_index += 1
             # AppKit wraps at U+2028, while readLine() reserves LF for the next batch.
             text = "  ".join(targets)
             if sources:
                 text = "  ".join(sources) + "\u2028" + text
+            if timing:
+                timing.overlay_write_ns = monotonic_ns()
             overlay.write((text + "\n").encode())
             overlay.flush()
+            if timing:
+                timing.output_ms += (monotonic_ns() - start) / 1e6
+        if timing:
+            emit(
+                **timing.record(
+                    item,
+                    shared,
+                    index,
+                    count,
+                    monitor.dropped,
+                    overlay_index if targets else None,
+                )
+            )
 
 
 def parse_options(parser, argv=None):
     from voxora_core.cli import add_model_args
 
+    parser.add_argument(
+        "--no-metrics", action="store_true", help="disable local stage timings"
+    )
     parser.add_argument("--vad", choices=["silero", "rms"], default="silero")
     parser.add_argument(
         "--low-latency",
@@ -205,26 +237,42 @@ def main(argv=None):
         )
     try:
         sys.stdout.reconfigure(encoding="utf-8")
+        timed = not args.no_metrics
+        monitor = Monitor() if timed else None
+        start = monotonic_ns()
         pipeline = build_session(args)
+        if timed:
+            emit(event="startup", model_load_ms=(monotonic_ns() - start) / 1e6)
         with ExitStack() as stack:
-            panel = stack.enter_context(helper("overlay")) if args.overlay else None
+            panel = (
+                stack.enter_context(helper("overlay", timed=timed))
+                if args.overlay
+                else None
+            )
             if args.stdin:
                 stream = sys.stdin.buffer
             else:
                 capture = stack.enter_context(
-                    helper("capture", *([args.app] if args.app else []))
+                    helper("capture", *([args.app] if args.app else []), timed=timed)
                 )
                 stream = capture.stdout
+            start = monotonic_ns()
             phrases = split(
                 stream,
                 args.threshold,
                 args.vad,
                 args.overlap_ms,
                 low_latency=args.low_latency,
+                timed=timed,
             )
+            if timed:
+                emit(event="splitter", vad_load_ms=(monotonic_ns() - start) / 1e6)
             render(
                 pipeline,
-                phrases if args.stdin else latest(phrases),
+                phrases
+                if args.stdin
+                else latest(phrases, on_drop=monitor.drop if monitor else None),
+                monitor=monitor,
                 bilingual=args.bilingual,
                 overlay=panel.stdin if panel else None,
             )

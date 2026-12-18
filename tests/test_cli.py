@@ -8,7 +8,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from voxora_core import LANGUAGES, Cue
 
@@ -36,7 +36,19 @@ class LiveCLI(unittest.TestCase):
             patch("sys.stdout", self.output),
         ):
             self.assertEqual(
-                main(["--stdin", "--source", "en", "--target", "zh", "--vad", "rms"]), 0
+                main(
+                    [
+                        "--stdin",
+                        "--source",
+                        "en",
+                        "--target",
+                        "zh",
+                        "--vad",
+                        "rms",
+                        "--no-metrics",
+                    ]
+                ),
+                0,
             )
         self.assertEqual(build.call_args.args[0].target, "zh")
         self.assertEqual(build.call_args.args[0].asr, self.root / "whisper-small")
@@ -144,7 +156,42 @@ class LiveCLI(unittest.TestCase):
             self.assertEqual((args.asr, args.mt), (Path("custom"), Path("env.gguf")))
             selected.assert_called_once_with("live")
 
+    def test_timing_does_not_change_subtitles_or_log_their_text(self):
+        results = []
+        for opts in ([], ["--no-metrics"]):
+            output = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+            log = io.StringIO()
+            with (
+                patch("voxora_live.speech.SileroVAD", return_value=lambda _: 0.9),
+                patch("voxora_core.cli.build_pipeline", return_value=self.model),
+                patch("sys.stdin", io.TextIOWrapper(io.BytesIO(self.pcm))),
+                patch("sys.stdout", output),
+                patch("sys.stderr", log),
+            ):
+                self.assertEqual(main(["--stdin", "--bilingual", *opts]), 0)
+            results.append(output.buffer.getvalue())
+            if opts:
+                self.assertEqual(log.getvalue(), "")
+                self.assertNotIn("timing", self.model.transcribe_pcm.call_args.kwargs)
+            else:
+                self.assertNotIn("Open the door", log.getvalue())
+                values = [
+                    json.loads(line.removeprefix("voxora-metrics: "))
+                    for line in log.getvalue().splitlines()
+                ]
+                self.assertEqual(
+                    [v["event"] for v in values], ["startup", "splitter", "batch"]
+                )
+                row = values[-1]
+                self.assertEqual((row["cues"], row["index"], row["dropped"]), (1, 1, 0))
+                self.assertLessEqual(row["first_ms"], row["total_ms"])
+                self.assertIsNone(row["overlay_index"])
+                self.assertNotIn("target_text", row)
+                self.assertNotIn("source_text", row)
+        self.assertEqual(results[0], results[1])
+
     def test_capture_routes_only_selected_bundle(self):
+        log = io.StringIO()
         capture = SimpleNamespace(stdout=io.BytesIO(self.pcm), wait=lambda: 0)
         panel = SimpleNamespace(stdin=io.BytesIO())
         with (
@@ -155,6 +202,7 @@ class LiveCLI(unittest.TestCase):
                 side_effect=[nullcontext(panel), nullcontext(capture)],
             ) as helper,
             patch("sys.platform", "darwin"),
+            patch("sys.stderr", log),
             patch("sys.stdout", self.output),
         ):
             self.assertEqual(
@@ -165,8 +213,15 @@ class LiveCLI(unittest.TestCase):
             [("overlay",), ("capture", "test.example")],
         )
         self.assertIn("请开门。", panel.stdin.getvalue().decode())
+        self.assertTrue(all(call.kwargs["timed"] for call in helper.call_args_list))
+        row = json.loads(
+            log.getvalue().splitlines()[-1].removeprefix("voxora-metrics: ")
+        )
+        self.assertEqual(row["overlay_index"], 1)
+        self.assertGreaterEqual(row["overlay_write_ns"], row["voice_ns"])
         self.assertEqual(
-            self.model.transcribe_pcm.call_args.kwargs, {"live": True, "overlap_ms": 0}
+            self.model.transcribe_pcm.call_args.kwargs,
+            {"live": True, "overlap_ms": 0, "timing": ANY},
         )
 
     def test_default_overlap_and_opt_out_on_continuous_speech(self):
@@ -182,11 +237,15 @@ class LiveCLI(unittest.TestCase):
             ):
                 self.assertEqual(main(["--stdin", *extra]), 0)
             first, second = self.model.transcribe_pcm.call_args_list
-            self.assertEqual(first.kwargs, {"live": True, "overlap_ms": 0})
+            self.assertEqual(
+                first.kwargs, {"live": True, "overlap_ms": 0, "timing": ANY}
+            )
             self.assertEqual(
                 second.args, (raw[(4992 - overlap) * 32 :], 4992 - overlap)
             )
-            self.assertEqual(second.kwargs, {"live": True, "overlap_ms": overlap})
+            self.assertEqual(
+                second.kwargs, {"live": True, "overlap_ms": overlap, "timing": ANY}
+            )
 
     def test_low_latency_reaches_silero_only(self):
         with (

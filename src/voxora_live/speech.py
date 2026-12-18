@@ -2,11 +2,13 @@
 
 from collections import deque
 from collections.abc import Callable, Iterator
+from time import monotonic_ns
 from typing import BinaryIO, NamedTuple
 
 from voxora_core.vad import SileroVAD
 
 from .stream import BYTES_PER_MS, _audible, segments, speech_level
+from .timing import BatchTiming
 
 STEP_MS = 32
 STEP_BYTES = STEP_MS * BYTES_PER_MS
@@ -19,8 +21,9 @@ class Phrase(NamedTuple):
     offset_ms: int
     pcm: bytes
     ready_ms: int
-    voice_end_ms: int
+    voice_end_ms: int | None
     reason: str
+    timing: BatchTiming | None = None
 
 
 def _frames(stream: BinaryIO) -> Iterator[bytes]:
@@ -44,6 +47,7 @@ def phrases(
     *,
     overlap_ms: int = DEFAULT_OVERLAP_MS,
     low_latency: bool = False,
+    timed: bool = False,
 ) -> Iterator[Phrase]:
     """Keep speech-gated pre-roll and recycle audio only at forced boundaries."""
     pre = deque(maxlen=PRE_STEPS)
@@ -54,9 +58,12 @@ def phrases(
     speaking = False
     last_voice = 0
     continuation = False
+    voice_ns = vad_ns = 0
     for block in _frames(stream):
+        received = monotonic_ns() if timed else 0
         position += len(block)
         prob = detect(block.ljust(STEP_BYTES, b"\0"))
+        cost = monotonic_ns() - received if timed else 0
         speaking = prob >= (0.35 if speaking else 0.5)
         if not frames:
             if not speaking or not _audible(block, threshold):
@@ -67,9 +74,11 @@ def phrases(
                 continue
             frames.extend(pre)
             pre.clear()
+        vad_ns += cost
         frames.append(block)
         steps += 1
         if speaking:
+            voice_ns = received
             last_voice = position // BYTES_PER_MS
             voiced += 1
             quiet = 0
@@ -101,6 +110,7 @@ def phrases(
                 position // BYTES_PER_MS,
                 last_voice,
                 reason,
+                BatchTiming(voice_ns, vad_ns / 1e6) if timed else None,
             )
         continuation = reason == "len" and voiced >= 3
         if continuation and overlap_ms:
@@ -108,7 +118,7 @@ def phrases(
         else:
             tail = b""
         frames.clear()
-        steps = quiet = voiced = 0
+        steps = quiet = voiced = vad_ns = 0
     if voiced >= 3:
         pcm = tail + b"".join(frames)
         yield Phrase(
@@ -117,14 +127,34 @@ def phrases(
             position // BYTES_PER_MS,
             last_voice,
             "eof",
+            BatchTiming(voice_ns, vad_ns / 1e6) if timed else None,
         )
 
 
-def split(stream, threshold, vad, overlap_ms, *, low_latency=False):
+def split(stream, threshold, vad, overlap_ms, *, low_latency=False, timed=False):
     if vad == "rms":
-        return segments(stream, threshold)
+        source = segments(stream, threshold)
+        if not timed:
+            return source
+        # The RMS splitter has no timestamp for the last voiced frame.
+        return (
+            Phrase(
+                offset,
+                pcm,
+                offset + len(pcm) // BYTES_PER_MS,
+                None,
+                "rms",
+                BatchTiming(None, None),
+            )
+            for offset, pcm in source
+        )
     return phrases(
-        stream, threshold, SileroVAD(), overlap_ms=overlap_ms, low_latency=low_latency
+        stream,
+        threshold,
+        SileroVAD(),
+        overlap_ms=overlap_ms,
+        low_latency=low_latency,
+        timed=timed,
     )
 
 
@@ -134,11 +164,16 @@ def transcribe(session, source):
     for item in source:
         offset, pcm = item[:2]
         overlap = max(0, previous_end - offset)
-        if isinstance(item, Phrase):
-            cues = session.transcribe_pcm(
-                speech_level(pcm), offset, live=True, overlap_ms=overlap
-            )
-        else:
-            cues = session.transcribe_pcm(speech_level(pcm), offset)
+        options = {}
+        if isinstance(item, Phrase) and item.reason != "rms":
+            options.update(live=True, overlap_ms=overlap)
+        timing = item.timing if isinstance(item, Phrase) else None
+        if timing:
+            timing.start_ns = monotonic_ns()
+            options["timing"] = timing.inference
+        normalized = speech_level(pcm)
+        if timing:
+            timing.inference.prep_ms = (monotonic_ns() - timing.start_ns) / 1e6
+        cues = session.transcribe_pcm(normalized, offset, **options)
         previous_end = offset + len(pcm) // BYTES_PER_MS
         yield item, overlap, cues
