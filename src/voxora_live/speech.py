@@ -48,8 +48,11 @@ def phrases(
     overlap_ms: int = DEFAULT_OVERLAP_MS,
     low_latency: bool = False,
     timed: bool = False,
+    preview: str = "off",
 ) -> Iterator[Phrase]:
     """Keep speech-gated pre-roll and recycle audio only at forced boundaries."""
+    if preview not in ("off", "guard", "broad"):
+        raise ValueError("invalid preview policy")
     pre = deque(maxlen=PRE_STEPS)
     frames = []
     tail = b""
@@ -98,6 +101,20 @@ def phrases(
         else:
             pause = 5
         if quiet < pause and steps < MAX_STEPS:
+            # Only the benchmark subscribes to tentative windows. Never change
+            # the final boundaries or give a candidate to the normal live queue.
+            if voiced >= 3 and (
+                (preview == "guard" and quiet == 5 and not tail)
+                or (preview == "broad" and quiet == 2)
+            ):
+                trial = tail + b"".join(frames)
+                yield Phrase(
+                    (position - len(trial)) // BYTES_PER_MS,
+                    trial,
+                    position // BYTES_PER_MS,
+                    last_voice,
+                    "preview",
+                )
             continue
         reason = "pause" if quiet >= pause else "len"
         # Even after a forced split, a few residual frames can cause Whisper

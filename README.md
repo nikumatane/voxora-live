@@ -195,6 +195,10 @@ voxora-live --app com.apple.Safari --source ja --target zh --overlay --asr-devic
 
 macOS 实时采集使用同机单调时钟，单位为纳秒。供离线核对时，`capture.end_ms` 对应累计送出的音频长度，`end_ns` 对应这块音频末尾的系统时间。若音频时间戳连续，可用最近一次有效采样估算 `batch.voice_end_ms` 对应的系统时间，再与 `batch.voice_ns`（人声帧读入）、`overlay_write_ns`（开始写浮窗）、`overlay.submitted_ns` 对照。按序号关联事件，不依赖进程间日志的先后顺序。
 
+## 比较 Mac 识别后端和预识别
+
+[本地基准与复测方法](tools/benchmark_live.md) 提供 faster-whisper、MLX Whisper 和 WhisperKit 的日语 WAV 对照。可单独测识别、峰值 RSS 和字符错误率，也可按原速比较等待断句期间的预识别。实验与桌面设置分开，正常使用无需安装额外后端。
+
 ## 不录音也能复测延迟
 
 提供一段 16 kHz 单声道 PCM16 WAV，程序按原速向 Live 的分段、队列和推理模块送入样本。不会播放声音或申请录制权限。默认使用 Live 选中的模型。对照时保持音量、语言和模型相同。
