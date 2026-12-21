@@ -65,6 +65,8 @@ class Faster:
             self.search == "adaptive" and not kwargs["word_timestamps"]
         ):
             kwargs.update(beam_size=1, temperature=0.0)
+        if self.search == "beam-once":
+            kwargs["temperature"] = 0.0
         return self.model.transcribe(samples, **kwargs)
 
 
@@ -98,7 +100,7 @@ def paced_events(source):
         while (item := events.get()) is not None:
             if isinstance(item, Exception):
                 raise item
-            if item.reason != "preview" or events.empty():
+            if item.reason not in ("preview", "draft") or events.empty():
                 yield item
     finally:
         done.set()
@@ -253,7 +255,9 @@ def main():
     parser.add_argument("--backend", choices=("faster", "mlx", "kit"), default="faster")
     parser.add_argument("--device", choices=("mps", "cpu", "cuda"), default="mps")
     parser.add_argument(
-        "--search", choices=("standard", "greedy", "adaptive"), default="standard"
+        "--search",
+        choices=("standard", "greedy", "adaptive", "beam-once"),
+        default="standard",
     )
     parser.add_argument("--overlap-ms", type=int, default=960)
     parser.add_argument("--runner", type=Path)

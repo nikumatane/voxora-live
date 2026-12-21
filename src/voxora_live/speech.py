@@ -24,6 +24,7 @@ class Phrase(NamedTuple):
     voice_end_ms: int | None
     reason: str
     timing: BatchTiming | None = None
+    voice_start_ms: int | None = None
 
 
 def _frames(stream: BinaryIO) -> Iterator[bytes]:
@@ -49,10 +50,14 @@ def phrases(
     low_latency: bool = False,
     timed: bool = False,
     preview: str = "off",
+    adaptive: bool = False,
+    draft: bool = False,
 ) -> Iterator[Phrase]:
     """Keep speech-gated pre-roll and recycle audio only at forced boundaries."""
     if preview not in ("off", "guard", "broad"):
         raise ValueError("invalid preview policy")
+    if adaptive and not low_latency:
+        raise ValueError("adaptive pauses require low latency splitting")
     pre = deque(maxlen=PRE_STEPS)
     frames = []
     tail = b""
@@ -62,6 +67,7 @@ def phrases(
     last_voice = 0
     continuation = False
     voice_ns = vad_ns = 0
+    onset = None
     for block in _frames(stream):
         received = monotonic_ns() if timed else 0
         position += len(block)
@@ -77,6 +83,8 @@ def phrases(
                 continue
             frames.extend(pre)
             pre.clear()
+            if timed:
+                onset = (position - len(block)) // BYTES_PER_MS
         vad_ns += cost
         frames.append(block)
         steps += 1
@@ -100,12 +108,23 @@ def phrases(
             pause = 8
         else:
             pause = 5
+        if adaptive:
+            # A weak dip in speech probability often occurs mid-word. A very
+            # clear pause after a short reply can be confirmed sooner.
+            if span_ms >= 2000 and prob > 0.12:
+                pause = 6
+            elif 1000 <= span_ms < 2000 and prob <= 0.08:
+                pause = min(pause, 10)
         if quiet < pause and steps < MAX_STEPS:
-            # Only the benchmark subscribes to tentative windows. Never change
-            # the final boundaries or give a candidate to the normal live queue.
-            if voiced >= 3 and (
-                (preview == "guard" and quiet == 5 and not tail)
-                or (preview == "broad" and quiet == 2)
+            # Decode one prefix after 1.6 s of actual speech. Never feed a
+            # prefix to the overlap history, or back into the detector.
+            prefix = draft and speaking and voiced == 50 and span_ms <= 3500
+            if prefix or (
+                voiced >= 3
+                and (
+                    (preview == "guard" and quiet == 5 and not tail)
+                    or (preview == "broad" and quiet == 2)
+                )
             ):
                 trial = tail + b"".join(frames)
                 yield Phrase(
@@ -113,7 +132,8 @@ def phrases(
                     trial,
                     position // BYTES_PER_MS,
                     last_voice,
-                    "preview",
+                    "draft" if prefix else "preview",
+                    voice_start_ms=onset,
                 )
             continue
         reason = "pause" if quiet >= pause else "len"
@@ -128,6 +148,7 @@ def phrases(
                 last_voice,
                 reason,
                 BatchTiming(voice_ns, vad_ns / 1e6) if timed else None,
+                onset,
             )
         continuation = reason == "len" and voiced >= 3
         if continuation and overlap_ms:
@@ -145,6 +166,7 @@ def phrases(
             last_voice,
             "eof",
             BatchTiming(voice_ns, vad_ns / 1e6) if timed else None,
+            onset,
         )
 
 

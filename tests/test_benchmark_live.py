@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from tools.benchmark_live import cer, evaluate, paced_events
+from tools.benchmark_live import Faster, cer, evaluate, paced_events
 from voxora_live.speech import Phrase, phrases
 
 
@@ -91,3 +91,14 @@ class LiveBench(unittest.TestCase):
         self.assertEqual(cer("中３です。", "中３です、中３です"), 100)
         with self.assertRaises(ValueError):
             cer("。", "")
+
+
+class SearchTests(unittest.TestCase):
+    def test_beam_once_keeps_the_requested_search_width(self):
+        engine = Faster.__new__(Faster)
+        engine.search = "beam-once"
+        engine.model = Mock()
+        engine.transcribe(b"sample", beam_size=3, word_timestamps=False)
+        engine.model.transcribe.assert_called_once_with(
+            b"sample", beam_size=3, word_timestamps=False, temperature=0.0
+        )
