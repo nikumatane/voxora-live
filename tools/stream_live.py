@@ -41,6 +41,12 @@ def run(args, stack):
             asr, mt, source=args.source, target=args.target, context=True
         )
 
+    if args.review:
+        from context_worker import dispatch, start_worker
+
+        from voxora_live.review import ReviewAudio
+
+        worker = start_worker(stack, args)
     panel = stack.enter_context(helper("overlay")) if args.overlay else None
     detector = SileroVAD()
     if args.wav:
@@ -74,6 +80,8 @@ def run(args, stack):
             panel.stdin.write((line + "\n").encode())
             panel.stdin.flush()
 
+    if args.review:
+        reader = ReviewAudio(reader, args.review_ms)
     events = phrases(
         reader,
         45,
@@ -83,9 +91,17 @@ def run(args, stack):
         timed=True,
         preview="guard",
         adaptive=args.adaptive,
-        draft=args.draft,
+        draft=args.draft or args.agreement,
+        agreement=args.agreement,
+        flush_idle=bool(args.review),
     )
-    for row in progressive(session(), paced_events(events), publish):
+    if args.review:
+        events = dispatch(
+            paced_events(reader.attach(events)), worker, epoch, args.metrics_only
+        )
+    else:
+        events = paced_events(events)
+    for row in progressive(session(), events, publish, agreement=args.agreement):
         first, final = row.pop("first_s"), row.pop("final_s")
         if first is not None and args.wav:
             row["first_ms"] = (first - epoch) * 1000 - row["onset_ms"]
@@ -119,11 +135,24 @@ def main():
         action="store_true",
         help="disable temperature retries on Quality",
     )
+    parser.add_argument(
+        "--agreement",
+        action="store_true",
+        help="only preview a translation prefix shared by two speech windows",
+    )
+    parser.add_argument(
+        "--review",
+        type=Path,
+        help="optional local MLX Qwen3-ASR directory for background transcript correction",
+    )
+    parser.add_argument("--review-ms", type=int, default=6400, choices=(6400, 11000))
     parser.add_argument("--overlay", action="store_true")
     parser.add_argument(
         "--metrics-only", action="store_true", help="suppress subtitle JSON on stdout"
     )
     args = parser.parse_args()
+    if args.review and not (args.review / "config.json").is_file():
+        parser.error("--review requires a local Qwen3-ASR directory")
     if args.beam_once and args.profile != "quality":
         parser.error("--beam-once requires --profile quality")
     if not args.asr.is_dir() or not args.mt.is_file():

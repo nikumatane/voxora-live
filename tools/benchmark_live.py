@@ -100,7 +100,7 @@ def paced_events(source):
         while (item := events.get()) is not None:
             if isinstance(item, Exception):
                 raise item
-            if item.reason not in ("preview", "draft") or events.empty():
+            if item.reason not in ("preview", "draft", "probe") or events.empty():
                 yield item
     finally:
         done.set()

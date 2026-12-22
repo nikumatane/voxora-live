@@ -15,6 +15,7 @@ STEP_BYTES = STEP_MS * BYTES_PER_MS
 MAX_STEPS = 5000 // STEP_MS
 PRE_STEPS = 10
 DEFAULT_OVERLAP_MS = 960
+REVIEW_IDLE_MS = 6000
 
 
 class Phrase(NamedTuple):
@@ -52,6 +53,8 @@ def phrases(
     preview: str = "off",
     adaptive: bool = False,
     draft: bool = False,
+    agreement: bool = False,
+    flush_idle: bool = False,
 ) -> Iterator[Phrase]:
     """Keep speech-gated pre-roll and recycle audio only at forced boundaries."""
     if preview not in ("off", "guard", "broad"):
@@ -79,6 +82,19 @@ def phrases(
                 if len(pre) == PRE_STEPS:
                     continuation = False
                     tail = b""
+                if (
+                    flush_idle
+                    and last_voice
+                    and position // BYTES_PER_MS - last_voice >= REVIEW_IDLE_MS
+                ):
+                    yield Phrase(
+                        position // BYTES_PER_MS,
+                        b"",
+                        position // BYTES_PER_MS,
+                        None,
+                        "idle",
+                    )
+                    last_voice = 0
                 pre.append(block)
                 continue
             frames.extend(pre)
@@ -119,11 +135,16 @@ def phrases(
             # Decode one prefix after 1.6 s of actual speech. Never feed a
             # prefix to the overlap history, or back into the detector.
             prefix = draft and speaking and voiced == 50 and span_ms <= 3500
-            if prefix or (
-                voiced >= 3
-                and (
-                    (preview == "guard" and quiet == 5 and not tail)
-                    or (preview == "broad" and quiet == 2)
+            probe = agreement and draft and speaking and voiced == 28
+            if (
+                prefix
+                or probe
+                or (
+                    voiced >= 3
+                    and (
+                        (preview == "guard" and quiet == 5 and not tail)
+                        or (preview == "broad" and quiet == 2)
+                    )
                 )
             ):
                 trial = tail + b"".join(frames)
@@ -132,7 +153,7 @@ def phrases(
                     trial,
                     position // BYTES_PER_MS,
                     last_voice,
-                    "draft" if prefix else "preview",
+                    "probe" if probe else "draft" if prefix else "preview",
                     voice_start_ms=onset,
                 )
             continue

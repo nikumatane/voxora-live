@@ -15,6 +15,7 @@ def progressive(
     publish: Callable[[int, str, str], None],
     *,
     clock: Callable[[], float] = monotonic,
+    agreement: bool = False,
 ):
     """Publish cumulative window text and yield one timing record per final window.
 
@@ -24,6 +25,8 @@ def progressive(
     previous_end = 0
     index = 1
     proposal = None
+    probe = None
+    prefix = ""
     first = last_emit = None
     asr_ms = draft_mt_ms = 0.0
     for item in events:
@@ -47,19 +50,38 @@ def progressive(
         if item.reason == "preview":
             proposal = key, recognition
             continue
-        draft = item.reason == "draft"
+        draft = item.reason in ("draft", "probe")
+        if draft and agreement:
+            from voxora_core.agreement import stable_prefix
+
+            # Two independent translations of growing audio, not two successive
+            # token updates of the same translation. Neither can enter history.
+            if item.reason == "draft" and (probe is None or probe[0] != item.offset_ms):
+                continue
+            start = clock()
+            text = " ".join(c.target_text for c in session.preview_live(recognition))
+            draft_mt_ms += (clock() - start) * 1000
+            if item.reason == "probe":
+                probe = (item.offset_ms, text)
+            else:
+                prefix = stable_prefix(probe[1], text)
+                if prefix:
+                    publish(index, "draft", prefix)
+                    first = last_emit = clock()
+            continue
         completed = []
 
-        def update(text, index=index, draft=draft, completed=completed):
+        def update(text, index=index, draft=draft, completed=completed, prefix=prefix):
             nonlocal first, last_emit
             now = clock()
             if last_emit is not None and now - last_emit < 0.080:
                 return
             if not completed and sum(c.isalnum() for c in text) < 2:
                 return
-            publish(
-                index, "draft" if draft else "partial", " ".join([*completed, text])
-            )
+            current = " ".join([*completed, text])
+            if prefix.startswith(current):
+                return
+            publish(index, "draft" if draft else "partial", current)
             last_emit = clock()
             if first is None:
                 first = last_emit
@@ -74,6 +96,8 @@ def progressive(
             continue
 
         proposal = None
+        probe = None
+        prefix = ""
         previous_end = item.ready_ms
         if completed:
             publish(index, "final", " ".join(completed))
