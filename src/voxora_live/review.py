@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from .speech import MAX_STEPS, PRE_STEPS, REVIEW_IDLE_MS, STEP_MS
+from .speech import LONG_STEPS, PRE_STEPS, REVIEW_IDLE_MS, STEP_MS
 from .stream import BYTES_PER_MS
 
 
@@ -30,7 +30,7 @@ class ReviewAudio:
         self.cursor += len(block)
         self.audio.extend(block)
         # A reply can start just before the idle flush and run to a forced cut.
-        final_window = (MAX_STEPS + PRE_STEPS) * STEP_MS
+        final_window = (LONG_STEPS + PRE_STEPS) * STEP_MS
         limit = (self.minimum + REVIEW_IDLE_MS + final_window) * BYTES_PER_MS
         if len(self.audio) > limit + 32000:
             del self.audio[:-limit]

@@ -63,7 +63,10 @@ def segments(stream: BinaryIO, threshold: int) -> Iterator[tuple[int, bytes]]:
 
 
 def latest[T: tuple](
-    source: Iterator[T], *, on_drop: Callable[[], None] | None = None
+    source: Iterator[T],
+    *,
+    on_drop: Callable[[], None] | None = None,
+    speculative: Callable[[T], bool] | None = None,
 ) -> Iterator[T]:
     """Drain a live source in parallel and keep at most two pending phrases."""
     queue = deque()
@@ -73,6 +76,13 @@ def latest[T: tuple](
         try:
             for phrase in source:
                 with ready:
+                    if speculative and queue:
+                        # Keep only the newest speculative input. A pending
+                        # final takes priority over any speculative update.
+                        if speculative(queue[-1]):
+                            queue.pop()
+                        elif speculative(phrase):
+                            continue
                     if len(queue) == 2:
                         discarded = queue.popleft()[0]
                         if on_drop:

@@ -1,7 +1,7 @@
 """Single-consumer, replace-in-place subtitles. Capture stays on a separate thread."""
 
 from collections.abc import Callable, Iterable
-from time import monotonic
+from time import monotonic, monotonic_ns
 
 from voxora_core import Pipeline
 
@@ -16,12 +16,17 @@ def progressive(
     *,
     clock: Callable[[], float] = monotonic,
     agreement: bool = False,
+    dynamic: bool = False,
+    details: bool = False,
 ):
     """Publish cumulative window text and yield one timing record per final window.
 
     `draft` is speculative. `partial` streams an already accepted recognition.
     A window ends in `final` or `clear`. Only final text belongs in a transcript.
+    With `details`, the caller also receives the final Phrase (including PCM)
+    and recognized source. Never serialize those fields into timing logs.
     """
+    active_offset = None
     previous_end = 0
     index = 1
     proposal = None
@@ -30,6 +35,21 @@ def progressive(
     first = last_emit = None
     asr_ms = draft_mt_ms = 0.0
     for item in events:
+        # A live queue can drop a final under sustained load. Tentative state
+        # must not survive the move to a different audio window.
+        if active_offset is not None and active_offset != item.offset_ms:
+            if first is not None:
+                publish(index, "clear", "")
+                index += 1
+            proposal = probe = first = last_emit = None
+            prefix = ""
+            asr_ms = draft_mt_ms = 0.0
+        active_offset = item.offset_ms
+        if dynamic and item.reason == "draft" and prefix:
+            continue
+        timing = item.timing
+        if timing:
+            timing.start_ns = monotonic_ns()
         key = (item.offset_ms, item.voice_end_ms)
         reuse = (
             item.reason == "pause"
@@ -45,29 +65,38 @@ def progressive(
                 speech_level(item.pcm),
                 item.offset_ms,
                 overlap_ms=max(0, previous_end - item.offset_ms),
+                **({"timing": timing.inference} if timing else {}),
             )
             asr_ms += (clock() - begin) * 1000
         if item.reason == "preview":
             proposal = key, recognition
             continue
         draft = item.reason in ("draft", "probe")
-        if draft and agreement:
-            from voxora_core.agreement import stable_prefix
+        if draft and (dynamic or agreement):
+            from voxora_core.agreement import adaptive_prefix, stable_prefix
 
-            # Two independent translations of growing audio, not two successive
-            # token updates of the same translation. Neither can enter history.
-            if item.reason == "draft" and (probe is None or probe[0] != item.offset_ms):
+            # A dropped probe can never be replaced by one from another window.
+            paired = probe is not None and probe[0] == item.offset_ms
+            if item.reason == "draft" and not paired and not dynamic:
                 continue
             start = clock()
             text = " ".join(c.target_text for c in session.preview_live(recognition))
             draft_mt_ms += (clock() - start) * 1000
-            if item.reason == "probe":
-                probe = (item.offset_ms, text)
-            else:
-                prefix = stable_prefix(probe[1], text)
+            source = " ".join(s[2] for s in recognition.fragments) if dynamic else ""
+            if item.reason == "draft" and paired:
+                if dynamic:
+                    prefix = adaptive_prefix(
+                        probe[1],
+                        text,
+                        source_agrees=bool(stable_prefix(probe[2], source)),
+                        retry=probe[3] == "draft",
+                    )
+                else:
+                    prefix = stable_prefix(probe[1], text)
                 if prefix:
                     publish(index, "draft", prefix)
                     first = last_emit = clock()
+            probe = item.offset_ms, text, source, item.reason
             continue
         completed = []
 
@@ -88,15 +117,18 @@ def progressive(
 
         translate = session.preview_live if draft else session.commit_live
         start = clock()
-        for cue in translate(recognition, on_update=update):
+        for cue in translate(
+            recognition,
+            on_update=update,
+            **({"timing": timing.inference} if timing else {}),
+        ):
             completed.append(cue.target_text)
         mt_ms = (clock() - start) * 1000
         if draft:
             draft_mt_ms += mt_ms
             continue
 
-        proposal = None
-        probe = None
+        active_offset = proposal = probe = None
         prefix = ""
         previous_end = item.ready_ms
         if completed:
@@ -104,9 +136,10 @@ def progressive(
         elif first is not None:
             publish(index, "clear", "")
         done = clock()
-        yield {
+        row = {
             "index": index,
             "reason": item.reason,
+            "offset_ms": item.offset_ms,
             "ready_ms": item.ready_ms,
             "onset_ms": item.voice_start_ms,
             "end_ms": item.voice_end_ms,
@@ -118,6 +151,10 @@ def progressive(
             "first_s": (first if first is not None else done) if completed else None,
             "final_s": done if completed else None,
         }
+        if details:
+            row["item"] = item
+            row["source_text"] = " ".join(s[2] for s in recognition.fragments)
+        yield row
         first = last_emit = None
         asr_ms = draft_mt_ms = 0.0
         index += 1

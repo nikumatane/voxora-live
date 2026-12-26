@@ -28,7 +28,11 @@ def open_wave(path):
 def run(args, stack):
     from llama_cpp import Llama
 
-    if args.profile == "fast":
+    if args.engine == "qwen":
+        from voxora_live.qwen import QwenASR
+
+        asr = QwenASR(args.asr)
+    elif args.profile == "fast":
         from mlx_asr import MLXWhisper
 
         asr = MLXWhisper(args.asr)
@@ -86,13 +90,15 @@ def run(args, stack):
         reader,
         45,
         detector,
-        overlap_ms=320,
+        overlap_ms=0 if args.engine == "qwen" else 320,
         low_latency=True,
         timed=True,
         preview="guard",
         adaptive=args.adaptive,
         draft=args.draft or args.agreement,
         agreement=args.agreement,
+        dynamic=args.dynamic,
+        longer=(args.engine == "qwen" or args.dynamic) and args.profile == "quality",
         flush_idle=bool(args.review),
     )
     if args.review:
@@ -101,7 +107,15 @@ def run(args, stack):
         )
     else:
         events = paced_events(events)
-    for row in progressive(session(), events, publish, agreement=args.agreement):
+    for row in progressive(
+        session(),
+        events,
+        publish,
+        agreement=args.agreement,
+        dynamic=args.dynamic,
+        details=args.include_source,
+    ):
+        row.pop("item", None)
         first, final = row.pop("first_s"), row.pop("final_s")
         if first is not None and args.wav:
             row["first_ms"] = (first - epoch) * 1000 - row["onset_ms"]
@@ -116,6 +130,15 @@ def main():
     inputs.add_argument("--wav", type=Path, help="16 kHz mono PCM16 WAV")
     inputs.add_argument(
         "--stdin", action="store_true", help="live 16 kHz mono PCM16-LE"
+    )
+    parser.add_argument("--engine", choices=("whisper", "qwen"), default="whisper")
+    parser.add_argument(
+        "--dynamic", action="store_true", help="retry uncertain prefixes on long speech"
+    )
+    parser.add_argument(
+        "--include-source",
+        action="store_true",
+        help="include recognized text in window logs",
     )
     parser.add_argument("--profile", choices=("fast", "quality"), required=True)
     parser.add_argument("--source", choices=LANGUAGES, required=True)
@@ -151,6 +174,12 @@ def main():
         "--metrics-only", action="store_true", help="suppress subtitle JSON on stdout"
     )
     args = parser.parse_args()
+    if args.dynamic and (args.draft or args.agreement):
+        parser.error("select only one draft strategy")
+    if args.include_source and args.metrics_only:
+        parser.error("--include-source conflicts with --metrics-only")
+    if args.engine == "qwen" and args.beam_once:
+        parser.error("--beam-once requires Whisper")
     if args.review and not (args.review / "config.json").is_file():
         parser.error("--review requires a local Qwen3-ASR directory")
     if args.beam_once and args.profile != "quality":

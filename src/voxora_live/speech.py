@@ -13,6 +13,7 @@ from .timing import BatchTiming
 STEP_MS = 32
 STEP_BYTES = STEP_MS * BYTES_PER_MS
 MAX_STEPS = 5000 // STEP_MS
+LONG_STEPS = 6400 // STEP_MS
 PRE_STEPS = 10
 DEFAULT_OVERLAP_MS = 960
 REVIEW_IDLE_MS = 6000
@@ -54,6 +55,8 @@ def phrases(
     adaptive: bool = False,
     draft: bool = False,
     agreement: bool = False,
+    dynamic: bool = False,
+    longer: bool = False,
     flush_idle: bool = False,
 ) -> Iterator[Phrase]:
     """Keep speech-gated pre-roll and recycle audio only at forced boundaries."""
@@ -61,6 +64,7 @@ def phrases(
         raise ValueError("invalid preview policy")
     if adaptive and not low_latency:
         raise ValueError("adaptive pauses require low latency splitting")
+    max_steps = LONG_STEPS if longer else MAX_STEPS
     pre = deque(maxlen=PRE_STEPS)
     frames = []
     tail = b""
@@ -131,11 +135,17 @@ def phrases(
                 pause = 6
             elif 1000 <= span_ms < 2000 and prob <= 0.08:
                 pause = min(pause, 10)
-        if quiet < pause and steps < MAX_STEPS:
+        if longer:
+            pause = max(pause, 11 if span_ms < 2500 else 7)
+        if quiet < pause and steps < max_steps:
             # Decode one prefix after 1.6 s of actual speech. Never feed a
             # prefix to the overlap history, or back into the detector.
             prefix = draft and speaking and voiced == 50 and span_ms <= 3500
             probe = agreement and draft and speaking and voiced == 28
+            if dynamic:
+                # A third look is consumed only if earlier translations disagreed.
+                probe = speaking and voiced == 24
+                prefix = speaking and voiced in (40, 66) and span_ms <= 3500
             if (
                 prefix
                 or probe

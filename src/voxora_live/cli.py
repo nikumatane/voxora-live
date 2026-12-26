@@ -201,7 +201,7 @@ def _file_command(argv):
 
 
 def main(argv=None):
-    from voxora_core import models
+    from voxora_core import LANGUAGES, models
 
     if argv is None:
         argv = sys.argv[1:]
@@ -240,7 +240,21 @@ def main(argv=None):
         timed = not args.no_metrics
         monitor = Monitor() if timed else None
         start = monotonic_ns()
-        pipeline = build_session(args)
+        # Opt-in for this desktop launch only. Standard mode, automatic source
+        # detection and explicit Whisper paths keep the selected engine.
+        trial = (
+            args.app
+            and args.low_latency
+            and args.source in LANGUAGES
+            and args.asr is None
+            and os.environ.get("VOXORA_TRIAL_QWEN")
+        )
+        if trial:
+            from . import desktop_preview
+
+            pipeline = desktop_preview.build_session(args, Path(trial))
+        else:
+            pipeline = build_session(args)
         if timed:
             emit(event="startup", model_load_ms=(monotonic_ns() - start) / 1e6)
         with ExitStack() as stack:
@@ -256,26 +270,37 @@ def main(argv=None):
                     helper("capture", *([args.app] if args.app else []), timed=timed)
                 )
                 stream = capture.stdout
-            start = monotonic_ns()
-            phrases = split(
-                stream,
-                args.threshold,
-                args.vad,
-                args.overlap_ms,
-                low_latency=args.low_latency,
-                timed=timed,
-            )
-            if timed:
-                emit(event="splitter", vad_load_ms=(monotonic_ns() - start) / 1e6)
-            render(
-                pipeline,
-                phrases
-                if args.stdin
-                else latest(phrases, on_drop=monitor.drop if monitor else None),
-                monitor=monitor,
-                bilingual=args.bilingual,
-                overlay=panel.stdin if panel else None,
-            )
+            overlay = panel.stdin if panel else None
+            if trial:
+                desktop_preview.render(
+                    pipeline,
+                    stream,
+                    args.threshold,
+                    monitor=monitor,
+                    bilingual=args.bilingual,
+                    overlay=overlay,
+                )
+            else:
+                start = monotonic_ns()
+                phrases = split(
+                    stream,
+                    args.threshold,
+                    args.vad,
+                    args.overlap_ms,
+                    low_latency=args.low_latency,
+                    timed=timed,
+                )
+                if timed:
+                    emit(event="splitter", vad_load_ms=(monotonic_ns() - start) / 1e6)
+                render(
+                    pipeline,
+                    phrases
+                    if args.stdin
+                    else latest(phrases, on_drop=monitor.drop if monitor else None),
+                    monitor=monitor,
+                    bilingual=args.bilingual,
+                    overlay=overlay,
+                )
             if not args.stdin and capture.wait() != 0:
                 raise RuntimeError("macOS audio capture stopped")
     except KeyboardInterrupt:
