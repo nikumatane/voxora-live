@@ -9,7 +9,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from benchmark_live import Faster, RawWave, paced_events, rss_mib
-from voxora_core import LANGUAGES, Pipeline
+from voxora_core import LANGUAGES, Glossary, Pipeline
 from voxora_core.vad import SileroVAD
 
 from voxora_live.cli import helper
@@ -28,6 +28,7 @@ def open_wave(path):
 def run(args, stack):
     from llama_cpp import Llama
 
+    glossary = Glossary.load(args.glossary) if args.glossary else None
     if args.engine == "qwen":
         from voxora_live.qwen import QwenASR
 
@@ -42,7 +43,12 @@ def run(args, stack):
 
     def session():
         return Pipeline.from_engines(
-            asr, mt, source=args.source, target=args.target, context=True
+            asr,
+            mt,
+            source=args.source,
+            target=args.target,
+            context=True,
+            glossary=glossary,
         )
 
     if args.review:
@@ -146,6 +152,11 @@ def main():
     parser.add_argument("--asr", type=Path, required=True)
     parser.add_argument("--mt", type=Path, required=True)
     parser.add_argument(
+        "--glossary",
+        type=Path,
+        help="local JSON object mapping source terms to translations",
+    )
+    parser.add_argument(
         "--adaptive", action="store_true", help="adjust the pause to speech probability"
     )
     parser.add_argument(
@@ -174,6 +185,8 @@ def main():
         "--metrics-only", action="store_true", help="suppress subtitle JSON on stdout"
     )
     args = parser.parse_args()
+    if args.glossary and args.review:
+        parser.error("glossaries currently apply only to foreground translation")
     if args.dynamic and (args.draft or args.agreement):
         parser.error("select only one draft strategy")
     if args.include_source and args.metrics_only:
