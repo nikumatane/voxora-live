@@ -17,6 +17,7 @@ def progressive(
     clock: Callable[[], float] = monotonic,
     agreement: bool = False,
     dynamic: bool = False,
+    confirmed: bool = False,
     details: bool = False,
 ):
     """Publish cumulative window text and yield one timing record per final window.
@@ -45,7 +46,7 @@ def progressive(
             prefix = ""
             asr_ms = draft_mt_ms = 0.0
         active_offset = item.offset_ms
-        if dynamic and item.reason == "draft" and prefix:
+        if (dynamic or confirmed) and item.reason == "draft" and prefix:
             continue
         timing = item.timing
         if timing:
@@ -72,19 +73,26 @@ def progressive(
             proposal = key, recognition
             continue
         draft = item.reason in ("draft", "probe")
-        if draft and (dynamic or agreement):
+        if draft and (dynamic or agreement or confirmed):
             from voxora_core.agreement import adaptive_prefix, stable_prefix
 
             # A dropped probe can never be replaced by one from another window.
             paired = probe is not None and probe[0] == item.offset_ms
-            if item.reason == "draft" and not paired and not dynamic:
+            if item.reason == "draft" and not paired and not (dynamic or confirmed):
                 continue
+            source = (
+                " ".join(s[2] for s in recognition.fragments)
+                if dynamic or confirmed
+                else ""
+            )
             start = clock()
             text = " ".join(c.target_text for c in session.preview_live(recognition))
             draft_mt_ms += (clock() - start) * 1000
-            source = " ".join(s[2] for s in recognition.fragments) if dynamic else ""
             if item.reason == "draft" and paired:
-                if dynamic:
+                if confirmed:
+                    if stable_prefix(probe[2], source):
+                        prefix = stable_prefix(probe[1], text).rstrip("。，！？,.!?…")
+                elif dynamic:
                     prefix = adaptive_prefix(
                         probe[1],
                         text,

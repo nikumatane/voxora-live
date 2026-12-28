@@ -56,6 +56,7 @@ def phrases(
     draft: bool = False,
     agreement: bool = False,
     dynamic: bool = False,
+    confirmed: bool = False,
     longer: bool = False,
     flush_idle: bool = False,
 ) -> Iterator[Phrase]:
@@ -142,7 +143,11 @@ def phrases(
             # prefix to the overlap history, or back into the detector.
             prefix = draft and speaking and voiced == 50 and span_ms <= 3500
             probe = agreement and draft and speaking and voiced == 28
-            if dynamic:
+            if confirmed:
+                # Earlier, stricter trials. Count only speech, not pre-roll or gaps.
+                probe = speaking and voiced == 17
+                prefix = speaking and voiced in (30, 49) and span_ms <= 3500
+            elif dynamic:
                 # A third look is consumed only if earlier translations disagreed.
                 probe = speaking and voiced == 24
                 prefix = speaking and voiced in (40, 66) and span_ms <= 3500

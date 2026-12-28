@@ -104,7 +104,9 @@ def run(args, stack):
         draft=args.draft or args.agreement,
         agreement=args.agreement,
         dynamic=args.dynamic,
-        longer=(args.engine == "qwen" or args.dynamic) and args.profile == "quality",
+        confirmed=args.confirmed,
+        longer=(args.engine == "qwen" or args.dynamic or args.confirmed)
+        and args.profile == "quality",
         flush_idle=bool(args.review),
     )
     if args.review:
@@ -119,6 +121,7 @@ def run(args, stack):
         publish,
         agreement=args.agreement,
         dynamic=args.dynamic,
+        confirmed=args.confirmed,
         details=args.include_source,
     ):
         row.pop("item", None)
@@ -140,6 +143,11 @@ def main():
     parser.add_argument("--engine", choices=("whisper", "qwen"), default="whisper")
     parser.add_argument(
         "--dynamic", action="store_true", help="retry uncertain prefixes on long speech"
+    )
+    parser.add_argument(
+        "--confirmed",
+        action="store_true",
+        help="start earlier and require agreement in both languages",
     )
     parser.add_argument(
         "--include-source",
@@ -187,7 +195,9 @@ def main():
     args = parser.parse_args()
     if args.glossary and args.review:
         parser.error("glossaries currently apply only to foreground translation")
-    if args.dynamic and (args.draft or args.agreement):
+    if (args.dynamic and (args.draft or args.agreement)) or (
+        args.confirmed and (args.draft or args.agreement or args.dynamic)
+    ):
         parser.error("select only one draft strategy")
     if args.include_source and args.metrics_only:
         parser.error("--include-source conflicts with --metrics-only")

@@ -136,3 +136,43 @@ class QwenTests(unittest.TestCase):
         )
         self.assertEqual([x.ready_ms for x in events], [6400, 8100])
         self.assertEqual(b"".join(x.pcm for x in events), raw)
+
+    def test_earlier_probes_need_source_and_translation_agreement(self):
+        events = list(
+            phrases(
+                io.BytesIO(b"\x00\x10" * (16 * 3000)),
+                45,
+                lambda _: 0.9,
+                low_latency=True,
+                confirmed=True,
+                overlap_ms=0,
+            )
+        )
+        self.assertEqual([x.ready_ms for x in events], [544, 960, 1568, 3000])
+        for sources, targets, when in [
+            (("memory", "memory size", "unused"), ("内存。", "内存容量", "unused"), 2),
+            (("array", "memory", "memory size"), ("内存", "内存", "内存容量"), 3),
+            (
+                ("memory", "memory size", "memory size is"),
+                ("存储", "内存", "内存大小"),
+                3,
+            ),
+            (("first", "second", "third"), ("内存", "内存", "内存"), None),
+        ]:
+            with self.subTest(sources=sources, targets=targets):
+                session = Mock()
+                session.recognize_live.side_effect = [
+                    LiveRecognition("en", ((0, 500, s),)) for s in (*sources, "end")
+                ]
+                session.preview_live.side_effect = [
+                    [Cue(0, 500, "", s)] for s in targets
+                ]
+                session.commit_live.return_value = [Cue(0, 3000, "", "正式译文")]
+                shown = []
+
+                def publish(i, kind, text, shown=shown, session=session):
+                    shown.append((kind, text, session.preview_live.call_count))
+
+                list(progressive(session, events, publish, confirmed=True))
+                self.assertEqual(shown[:-1], [("draft", "内存", when)] if when else [])
+                self.assertEqual(shown[-1], ("final", "正式译文", when or 3))
