@@ -10,15 +10,26 @@ from time import monotonic
 from voxora_live.review import ReviewBlock
 
 
-def _load(directory, gguf, source, target):
+def read_terms(path):
+    """Provide Qwen with a short list of source terms, never a transcript."""
+    if path is None:
+        return ""
+    terms = " ".join(path.read_text(encoding="utf-8").split())
+    if not terms or len(terms) > 512:
+        raise ValueError("expected 1 to 512 characters of ASR terms")
+    return terms
+
+
+def _load(directory, gguf, source, target, terms):
     from llama_cpp import Llama
     from mlx_qwen3_asr import Session
 
-    global recognizer, translator, language, destination, previous
+    global recognizer, translator, language, destination, previous, vocabulary
     recognizer = Session(str(directory.resolve()))
     translator = Llama(model_path=str(gguf), n_ctx=2048, n_gpu_layers=-1, verbose=False)
     language = source
     destination = target
+    vocabulary = terms
     previous = ""
 
 
@@ -31,7 +42,9 @@ def _correct(block, epoch, private):
     names = {"zh": "Chinese", "ja": "Japanese", "ko": "Korean", "en": "English"}
     start = monotonic()
     samples = np.frombuffer(block.pcm, dtype="<i2").astype(np.float32) / 32768
-    text = recognizer.transcribe(samples, language=names[language]).text.strip()
+    text = recognizer.transcribe(
+        samples, language=names[language], context=vocabulary
+    ).text.strip()
     decoded = monotonic()
     output = ""
     if text:
@@ -68,7 +81,14 @@ def start_worker(stack, args):
         )
     )
     # Run model loading as a task to propagate errors before starting capture.
-    pool.submit(_load, args.review, args.mt, args.source, args.target).result()
+    pool.submit(
+        _load,
+        args.review,
+        args.mt,
+        args.source,
+        args.target,
+        read_terms(args.review_terms),
+    ).result()
     return pool
 
 

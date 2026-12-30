@@ -164,3 +164,19 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "review overrun"):
             list(dispatch(groups, pool, 0, False))
         self.assertEqual(pool.submit.call_count, 2)
+
+    def test_review_terms_optional_local_and_bounded(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from tools.context_worker import read_terms
+
+        self.assertEqual(read_terms(None), "")
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "vocabulary.txt"
+            path.write_text("デバイス\n  Android\tLinux\n", encoding="utf-8")
+            self.assertEqual(read_terms(path), "デバイス Android Linux")
+            for invalid in (" \n", "字" * 513):
+                path.write_text(invalid, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "ASR terms"):
+                    read_terms(path)

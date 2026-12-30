@@ -188,11 +188,18 @@ def main():
         help="optional local MLX Qwen3-ASR directory for background transcript correction",
     )
     parser.add_argument("--review-ms", type=int, default=6400, choices=(6400, 11000))
+    parser.add_argument(
+        "--review-terms",
+        type=Path,
+        help="UTF-8 source vocabulary for background Qwen recognition only",
+    )
     parser.add_argument("--overlay", action="store_true")
     parser.add_argument(
         "--metrics-only", action="store_true", help="suppress subtitle JSON on stdout"
     )
     args = parser.parse_args()
+    if args.review_terms and not args.review:
+        parser.error("--review-terms requires --review")
     if args.glossary and args.review:
         parser.error("glossaries currently apply only to foreground translation")
     if (args.dynamic and (args.draft or args.agreement)) or (
