@@ -25,6 +25,15 @@ def run(stats, lines):
 
 
 class SummaryTests(unittest.TestCase):
+    def test_review_blocks_do_not_count_as_foreground(self):
+        stats, lines = run([(120, 50)], [(1, "final", "done")])
+        extra = '{"state":"revision","first_index":1,"last_index":1}\n'
+        with patch(
+            "tools.summarize_live.open",
+            side_effect=[stats, io.StringIO(lines.read() + extra)],
+        ):
+            self.assertEqual(summarize(["a"])["windows"], 1)
+
     def test_pool_windows_with_local_indices_and_count_retractions(self):
         a = run(
             [(100, 70), (None, None)],

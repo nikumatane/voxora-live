@@ -19,6 +19,8 @@ def windows(stats, lines):
     for line in lines:
         if line.strip():
             event = json.loads(line)
+            if event["state"] == "revision":
+                continue  # Background blocks can span multiple foreground windows.
             events.setdefault(event["index"], {})[event["state"]] = event["text"]
     if not events:
         raise ValueError("empty subtitle log, run without --metrics-only")
