@@ -246,10 +246,14 @@ final class SubtitlePreview: NSView {
 }
 
 @MainActor
-private final class SubtitleCanvas: NSView {
+final class SubtitleCanvas: NSView {
     var content: SubtitleLayout? { didSet { needsDisplay = true } }
     override var isFlipped: Bool { true }
-    override func draw(_ dirtyRect: NSRect) { content?.draw() }
+    override func draw(_ dirtyRect: NSRect) {
+        // A shorter caption can leave old pixels outside its rounded corners.
+        NSGraphicsContext.current?.cgContext.clear(dirtyRect)
+        content?.draw()
+    }
 }
 
 @MainActor
@@ -296,9 +300,11 @@ final class SubtitlePanel {
         } ?? NSScreen.main
         guard let bounds = screen?.visibleFrame else { return false }
         let layout = SubtitleLayout(lines: lines, settings: settings, screen: bounds.size)
-        canvas.content = layout
+        // Invalidate the new bounds so a growing caption gets its entire width.
         panel.setFrame(NSRect(x: bounds.minX + layout.frame.minX, y: bounds.maxY - layout.frame.maxY,
-                              width: layout.frame.width, height: layout.frame.height), display: true)
+                              width: layout.frame.width, height: layout.frame.height), display: false)
+        canvas.content = layout
+        panel.displayIfNeeded()
         panel.orderFrontRegardless()
         expiry?.invalidate()
         if settings.holdSeconds > 0, lines.last?.phase == .final {

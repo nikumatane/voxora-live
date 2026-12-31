@@ -105,11 +105,57 @@ struct SubtitlePanelTests {
     }
 
     @MainActor
+    static func checkCanvasRedraw() {
+        let screen = NSSize(width: 1360, height: 840)
+        var settings = CaptionAppearance()
+        settings.bilingual = false
+        let short = SubtitleLayout(lines: [line(1, .draft, "先定")], settings: settings, screen: screen)
+        let long = SubtitleLayout(lines: [line(1)], settings: settings, screen: screen)
+        precondition(short.frame.width < long.frame.width)
+
+        let canvas = SubtitleCanvas()
+        for (previous, next) in [(short, long), (long, short)] {
+            // Reuse pixels from the previous frame inside the new backing size.
+            let size = next.frame.size
+            let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2),
+                                         pixelsHigh: Int(size.height * 2), bitsPerSample: 8, samplesPerPixel: 4,
+                                         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0)!
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            let cg = NSGraphicsContext(bitmapImageRep: image)!.cgContext
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+            cg.translateBy(x: 0, y: size.height * 2)
+            cg.scaleBy(x: 2, y: -2)
+            func pixels() -> Data {
+                cg.flush()
+                return Data(bytes: image.bitmapData!, count: image.bytesPerPlane)
+            }
+            let bounds = NSRect(origin: .zero, size: size)
+            cg.clear(bounds)
+            next.draw()
+            let expected = pixels()
+
+            cg.clear(bounds)
+            for layout in [previous, next] {
+                canvas.setFrameSize(layout.frame.size)
+                canvas.content = layout
+                cg.saveGState()
+                cg.clip(to: canvas.bounds)
+                canvas.draw(canvas.bounds)
+                cg.restoreGState()
+            }
+            precondition(pixels() == expected, "Repaint must match a fresh caption at the new size")
+        }
+    }
+
+    @MainActor
     static func main() {
         checkProtocol()
         checkUpdates()
         checkLayout()
         checkNarrowBilingualContinuation()
-        print("Subtitle protocol, history and layout tests passed")
+        checkCanvasRedraw()
+        print("Subtitle protocol, history, layout and redraw tests passed")
     }
 }
