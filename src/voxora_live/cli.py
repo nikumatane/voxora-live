@@ -9,10 +9,10 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from time import monotonic_ns
 
-from .overlay import Overlay
-from .speech import DEFAULT_OVERLAP_MS, split, transcribe
-from .stream import latest
-from .timing import Monitor, emit
+from .overlay import Overlay, leading_clause
+from .speech import DEFAULT_OVERLAP_MS, Phrase, split, transcribe
+from .stream import latest, speech_level
+from .timing import DraftTiming, Monitor, emit
 
 
 @contextmanager
@@ -34,8 +34,53 @@ def helper(*args, timed=False):
                 child.kill()
 
 
+def _preview_windows(pipeline, phrases, panel, bilingual):
+    """Keep one tentative reading out of cue history and the overlap clock."""
+    index = 1
+    pending = None
+    for item in phrases:
+        if pending and item.offset_ms != pending.offset_ms:
+            # The live queue dropped the matching final under load.
+            if pending.shown_ns:
+                panel.show(index, "", phase="cancel")
+            pending = None
+        if isinstance(item, Phrase) and item.reason == "draft":
+            start = monotonic_ns()
+            recognition = pipeline.recognize_live(
+                speech_level(item.pcm), item.offset_ms
+            )
+            decoded = monotonic_ns()
+            # Only translate the first fragment. Its ending is the least
+            # reliable part while the speaker is still talking.
+            cue = next(iter(pipeline.preview_live(recognition)), None)
+            done = monotonic_ns()
+            shown = None
+            if cue and (target := leading_clause(cue.target_text)):
+                source = leading_clause(cue.source_text) if bilingual else ""
+                panel.show(
+                    index, target, source if source != target else "", phase="draft"
+                )
+                shown = monotonic_ns()
+            pending = DraftTiming(
+                item.offset_ms, shown, (decoded - start) / 1e6, (done - decoded) / 1e6
+            )
+            continue
+        if pending and item.timing:
+            item.timing.draft = pending
+        before = panel.index
+        yield item
+        if pending and pending.shown_ns and panel.index == before:
+            panel.show(index, "", phase="cancel")
+        pending = None
+        index += 1
+    if pending and pending.shown_ns:
+        panel.show(index, "", phase="cancel")
+
+
 def render(pipeline, phrases, *, bilingual, overlay=None, monitor=None):
     panel = Overlay(overlay) if overlay else None
+    if panel and panel.structured and not panel.per_cue:
+        phrases = _preview_windows(pipeline, phrases, panel, bilingual)
     for index, (item, shared, cues) in enumerate(transcribe(pipeline, phrases), 1):
         timing = item.timing if monitor else None
         count = 0
@@ -80,16 +125,31 @@ def render(pipeline, phrases, *, bilingual, overlay=None, monitor=None):
             if timing:
                 timing.output_ms += (monotonic_ns() - start) / 1e6
         if timing:
-            emit(
-                **timing.record(
-                    item,
-                    shared,
-                    index,
-                    count,
-                    monitor.dropped,
-                    panel.index if panel and count else None,
-                )
+            record = timing.record(
+                item,
+                shared,
+                index,
+                count,
+                monitor.dropped,
+                panel.index if panel and count else None,
             )
+            if panel and count and item.voice_start_ms is not None:
+                draft = timing.draft
+                # List layouts send each cue immediately. overlay_write_ns
+                # points to the last one, so use the first cue's timestamp.
+                first = timing.first_ns if panel.per_cue else timing.overlay_write_ns
+                if draft and draft.shown_ns:
+                    first = draft.shown_ns
+                record.update(
+                    onset_to_first_ms=(first - timing.voice_ns) / 1e6
+                    + item.voice_end_ms
+                    - item.voice_start_ms,
+                    cumulative_asr_ms=record["asr_setup_ms"]
+                    + record["asr_decode_ms"]
+                    + (draft.asr_ms if draft else 0),
+                    draft_mt_ms=draft.mt_ms if draft else 0,
+                )
+            emit(**record)
 
 
 def parse_options(parser, argv=None):
@@ -287,6 +347,15 @@ def main(argv=None):
                 )
             else:
                 start = monotonic_ns()
+                style = Overlay(overlay) if overlay else None
+                long_preview = bool(
+                    style
+                    and style.structured
+                    and not style.per_cue
+                    and not args.stdin
+                    and not args.low_latency
+                    and args.vad == "silero"
+                )
                 phrases = split(
                     stream,
                     args.threshold,
@@ -294,6 +363,7 @@ def main(argv=None):
                     args.overlap_ms,
                     low_latency=args.low_latency,
                     timed=timed,
+                    long_preview=long_preview,
                 )
                 if timed:
                     emit(event="splitter", vad_load_ms=(monotonic_ns() - start) / 1e6)
@@ -301,7 +371,13 @@ def main(argv=None):
                     pipeline,
                     phrases
                     if args.stdin
-                    else latest(phrases, on_drop=monitor.drop if monitor else None),
+                    else latest(
+                        phrases,
+                        on_drop=monitor.drop if monitor else None,
+                        speculative=(lambda item: item.reason == "draft")
+                        if long_preview
+                        else None,
+                    ),
                     monitor=monitor,
                     bilingual=args.bilingual,
                     overlay=overlay,

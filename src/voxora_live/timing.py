@@ -16,6 +16,14 @@ def emit(**event):
 
 
 @dataclass(slots=True)
+class DraftTiming:
+    offset_ms: int
+    shown_ns: int | None
+    asr_ms: float
+    mt_ms: float
+
+
+@dataclass(slots=True)
 class BatchTiming:
     voice_ns: int | None
     vad_ms: float | None
@@ -25,6 +33,7 @@ class BatchTiming:
     output_ms: float = 0
     first_ns: int | None = None
     overlay_write_ns: int | None = None
+    draft: DraftTiming | None = None
 
     def record(self, item, overlap, index, cues, dropped, overlay_index=None):
         finish = monotonic_ns()

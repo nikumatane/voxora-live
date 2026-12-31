@@ -14,6 +14,8 @@ STEP_MS = 32
 STEP_BYTES = STEP_MS * BYTES_PER_MS
 MAX_STEPS = 5000 // STEP_MS
 LONG_STEPS = 6400 // STEP_MS
+PREVIEW_STEPS = 3500 // STEP_MS
+EXTENDED_STEPS = 7680 // STEP_MS
 PRE_STEPS = 10
 DEFAULT_OVERLAP_MS = 960
 REVIEW_IDLE_MS = 6000
@@ -60,6 +62,7 @@ def phrases(
     confirmed: bool = False,
     longer: bool = False,
     flush_idle: bool = False,
+    long_preview: bool = False,
 ) -> Iterator[Phrase]:
     """Keep speech-gated pre-roll and recycle audio only at forced boundaries.
 
@@ -74,6 +77,7 @@ def phrases(
         raise ValueError("conversational pauses require adaptive splitting")
     draft_steps = (34, 56) if conversational else (40, 66)
     max_steps = LONG_STEPS if longer else MAX_STEPS
+    extended = False
     pre = deque(maxlen=PRE_STEPS)
     frames = []
     tail = b""
@@ -156,10 +160,20 @@ def phrases(
                 pause = min(pause, 10)
         if longer:
             pause = max(pause, 11 if span_ms < 2500 else 7)
-        if quiet < pause and steps < max_steps:
+        if quiet < pause and steps < (EXTENDED_STEPS if extended else max_steps):
             # Decode one prefix after 1.6 s of actual speech. Never feed a
             # prefix to the overlap history, or back into the detector.
             prefix = draft and speaking and voiced == 50 and span_ms <= 3500
+            # Let an uninterrupted speaker finish after the old hard cut.
+            # Only extend a window with a provisional display, never an
+            # overlapping continuation which needs word-level deduplication.
+            if (
+                long_preview
+                and not continuation
+                and speaking
+                and voiced == PREVIEW_STEPS
+            ):
+                prefix = extended = True
             probe = agreement and draft and speaking and voiced == 28
             if confirmed:
                 # Earlier, stricter trials. Count only speech, not pre-roll or gaps.
@@ -215,6 +229,7 @@ def phrases(
         else:
             tail = b""
         frames.clear()
+        extended = False
         steps = quiet = voiced = vad_ns = 0
     if voiced >= 3:
         pcm = tail + b"".join(frames)
@@ -238,6 +253,7 @@ def split(
     low_latency=False,
     timed=False,
     conversational=False,
+    long_preview=False,
 ):
     if vad == "rms":
         source = segments(stream, threshold)
@@ -264,6 +280,7 @@ def split(
         timed=timed,
         adaptive=conversational,
         conversational=conversational,
+        long_preview=long_preview,
     )
 
 
@@ -276,6 +293,11 @@ def transcribe(session, source):
         options = {}
         if isinstance(item, Phrase) and item.reason != "rms":
             options.update(live=True, overlap_ms=overlap)
+            if (
+                item.voice_start_ms is not None
+                and item.ready_ms - item.voice_start_ms > MAX_STEPS * STEP_MS
+            ):
+                options["smart"] = True
         timing = item.timing if isinstance(item, Phrase) else None
         if timing:
             timing.start_ns = monotonic_ns()

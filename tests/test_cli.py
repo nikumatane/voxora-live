@@ -244,6 +244,42 @@ class LiveCLI(unittest.TestCase):
             {"live": True, "overlap_ms": 0, "timing": ANY},
         )
 
+    def test_only_standard_single_caption_capture_starts_long_previews(self):
+        for layout, options, expected in (
+            ("floating", [], True),
+            ("classic", ["--no-metrics"], True),
+            ("reading", [], False),
+            ("bubbles", [], False),
+            ("floating", ["--low-latency"], False),
+            ("floating", ["--vad", "rms"], False),
+        ):
+            with (
+                self.subTest(layout=layout, options=options),
+                patch.dict(
+                    os.environ,
+                    VOXORA_OVERLAY_V2="1",
+                    VOXORA_CAPTION_APPEARANCE=json.dumps({"layout": layout}),
+                ),
+                patch("sys.platform", "darwin"),
+                patch("sys.stdout", self.output),
+                patch("sys.stderr", io.StringIO()),
+                patch("voxora_live.cli.build_session", return_value=self.model),
+                patch("voxora_live.cli.split", return_value=iter(())) as split,
+                patch(
+                    "voxora_live.cli.helper",
+                    side_effect=[
+                        nullcontext(SimpleNamespace(stdin=io.BytesIO())),
+                        nullcontext(
+                            SimpleNamespace(stdout=io.BytesIO(), wait=lambda: 0)
+                        ),
+                    ],
+                ),
+            ):
+                self.assertEqual(
+                    main(["--app", "test.example", "--overlay", *options]), 0
+                )
+                self.assertEqual(split.call_args.kwargs["long_preview"], expected)
+
     def test_default_overlap_and_opt_out_on_continuous_speech(self):
         for extra, overlap in [([], 960), (["--overlap-ms", "0"], 0)]:
             raw = b"\x00\x20" * 16000 * 6

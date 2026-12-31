@@ -2,6 +2,15 @@
 
 import json
 import os
+import re
+
+
+def leading_clause(text: str) -> str:
+    """Limit speculation at the end of growing speech, preserving decimals."""
+    boundary = re.search(r"[，。！？；…]|[.,!?;](?=\s|$)", text)
+    if not boundary:
+        return text
+    return text[: boundary.end()].rstrip(",，;；…").strip()
 
 
 class Overlay:
