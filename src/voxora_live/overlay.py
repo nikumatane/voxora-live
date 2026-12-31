@@ -4,6 +4,10 @@ import json
 import os
 import re
 
+from voxora_core import LiveRecognition
+
+from .continuation import unfinished
+
 
 def leading_clause(text: str) -> str:
     """Limit speculation at the end of growing speech, preserving decimals."""
@@ -11,6 +15,22 @@ def leading_clause(text: str) -> str:
     if not boundary:
         return text
     return text[: boundary.end()].rstrip(",，;；…").strip()
+
+
+def draft_source(recognition: LiveRecognition) -> str:
+    """Use only the first clause. Never guess a unit or a word in progress."""
+    if not recognition.fragments:
+        return ""
+    text = leading_clause(recognition.fragments[0][2])
+    if recognition.language == "en":
+        text = text.rstrip(".…")
+        # Masked word fragments frequently come from unfinished consonants.
+        # Wait for a full decode. Never rewrite the recognized final words.
+        if len(text.split()) < 3 or "**" in text or unfinished(text):
+            return ""
+        if re.search(r"(?:\b[a-z]|[-–—]|\d(?:st|nd|rd|th)?)$", text, re.IGNORECASE):
+            return ""
+    return text
 
 
 class Overlay:

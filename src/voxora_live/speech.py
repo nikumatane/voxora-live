@@ -14,7 +14,7 @@ STEP_MS = 32
 STEP_BYTES = STEP_MS * BYTES_PER_MS
 MAX_STEPS = 5000 // STEP_MS
 LONG_STEPS = 6400 // STEP_MS
-PREVIEW_STEPS = 3500 // STEP_MS
+PREVIEW_STEPS = 66  # 2.112 s of speech, excluding pauses and pre-roll
 EXTENDED_STEPS = 7680 // STEP_MS
 PRE_STEPS = 10
 DEFAULT_OVERLAP_MS = 960
@@ -77,7 +77,7 @@ def phrases(
         raise ValueError("conversational pauses require adaptive splitting")
     draft_steps = (34, 56) if conversational else (40, 66)
     max_steps = LONG_STEPS if longer else MAX_STEPS
-    extended = False
+    extended = guarded = False
     pre = deque(maxlen=PRE_STEPS)
     frames = []
     tail = b""
@@ -158,6 +158,13 @@ def phrases(
                 pause = 6
             elif 1000 <= span_ms < 2000 and prob <= 0.08:
                 pause = min(pause, 10)
+        # A rising speech probability during a short dip often marks a
+        # consonant rather than a boundary. On sustained speech, let a
+        # clear dip end the phrase before the hard limit cuts a word.
+        if long_preview and not continuation and span_ms >= 3000:
+            pause = 3 if span_ms >= 4500 else 5
+            if prob > 0.18:
+                pause += 2
         if longer:
             pause = max(pause, 11 if span_ms < 2500 else 7)
         if quiet < pause and steps < (EXTENDED_STEPS if extended else max_steps):
@@ -167,13 +174,12 @@ def phrases(
             # Let an uninterrupted speaker finish after the old hard cut.
             # Only extend a window with a provisional display, never an
             # overlapping continuation which needs word-level deduplication.
-            if (
-                long_preview
-                and not continuation
-                and speaking
-                and voiced == PREVIEW_STEPS
-            ):
-                prefix = extended = True
+            if long_preview and not continuation and speaking:
+                if voiced == PREVIEW_STEPS:
+                    prefix = extended = True
+                elif voiced == 112:
+                    # Give a withheld prefix one more chance on long speech.
+                    prefix = True
             probe = agreement and draft and speaking and voiced == 28
             if confirmed:
                 # Earlier, stricter trials. Count only speech, not pre-roll or gaps.
@@ -188,8 +194,19 @@ def phrases(
             guard_steps = 5
             if conversational:
                 guard_steps = 2 if span_ms >= 2000 else 3
+            # Use the first dip near an ordinary sentence end for one
+            # tentative decode. Keep listening until the normal VAD boundary.
+            early = (
+                long_preview
+                and not guarded
+                and not continuation
+                and 2000 <= span_ms < 4500
+                and quiet == 2
+            )
+            guarded |= early
             if (
-                prefix
+                early
+                or prefix
                 or probe
                 or (
                     voiced >= 3
@@ -229,7 +246,7 @@ def phrases(
         else:
             tail = b""
         frames.clear()
-        extended = False
+        extended = guarded = False
         steps = quiet = voiced = vad_ns = 0
     if voiced >= 3:
         pcm = tail + b"".join(frames)
@@ -287,9 +304,20 @@ def split(
 def transcribe(session, source):
     """Compute shared audio after queue drops, using only consumed windows."""
     previous_end = 0
+    proposal = None
     for item in source:
         offset, pcm = item[:2]
         overlap = max(0, previous_end - offset)
+        if isinstance(item, Phrase) and item.reason == "preview":
+            begin = monotonic_ns()
+            result = session.recognize_live(speech_level(pcm), offset)
+            proposal = (
+                offset,
+                item.voice_end_ms,
+                result,
+                (monotonic_ns() - begin) / 1e6,
+            )
+            continue
         options = {}
         if isinstance(item, Phrase) and item.reason != "rms":
             options.update(live=True, overlap_ms=overlap)
@@ -302,9 +330,30 @@ def transcribe(session, source):
         if timing:
             timing.start_ns = monotonic_ns()
             options["timing"] = timing.inference
-        normalized = speech_level(pcm)
-        if timing:
-            timing.inference.prep_ms = (monotonic_ns() - timing.start_ns) / 1e6
-        cues = session.transcribe_pcm(normalized, offset, **options)
+        candidate = None
+        if proposal and proposal[0] == offset:
+            _, end, recognition, cost = proposal
+            # Any resumed speech invalidates the proposal. Only a normal
+            # pause with the very same last voiced frame may commit it.
+            if (
+                item.reason == "pause"
+                and not overlap
+                and end == item.voice_end_ms
+                and recognition.fragments
+            ):
+                candidate = recognition
+            if timing:
+                timing.guard_ms = cost
+                timing.reused = candidate is not None
+        proposal = None
+        if candidate is not None:
+            cues = session.commit_live(
+                candidate, timing=timing.inference if timing else None
+            )
+        else:
+            normalized = speech_level(pcm)
+            if timing:
+                timing.inference.prep_ms = (monotonic_ns() - timing.start_ns) / 1e6
+            cues = session.transcribe_pcm(normalized, offset, **options)
         previous_end = offset + len(pcm) // BYTES_PER_MS
         yield item, overlap, cues

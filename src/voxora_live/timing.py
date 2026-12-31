@@ -34,6 +34,8 @@ class BatchTiming:
     first_ns: int | None = None
     overlay_write_ns: int | None = None
     draft: DraftTiming | None = None
+    guard_ms: float = 0.0
+    reused: bool = False
 
     def record(self, item, overlap, index, cues, dropped, overlay_index=None):
         finish = monotonic_ns()

@@ -7,11 +7,11 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from voxora_core import Cue
+from voxora_core import Cue, LiveRecognition
 
 from voxora_live.cli import render
-from voxora_live.overlay import leading_clause
-from voxora_live.speech import Phrase, phrases
+from voxora_live.overlay import draft_source, leading_clause
+from voxora_live.speech import Phrase, phrases, transcribe
 from voxora_live.timing import Monitor
 
 
@@ -30,10 +30,14 @@ def windows(ms, *, enabled=True):
 
 class LongSpeech(TestCase):
     def test_original_short_pause_and_forced_overlap(self):
-        self.assertEqual([e.reason for e in windows(2400)], ["pause"])
+        self.assertEqual(
+            [e.reason for e in windows(2400)], ["draft", "preview", "pause"]
+        )
+        self.assertEqual([e.reason for e in windows(2400, enabled=False)], ["pause"])
         old = windows(6400, enabled=False)
         self.assertEqual([e.reason for e in old], ["len", "pause"])
-        first, final, tail = windows(9000)
+        first, retry, final, tail = windows(9000)
+        self.assertEqual(retry.reason, "draft")
         self.assertEqual(
             [p.reason for p in (first, final, tail)], ["draft", "len", "pause"]
         )
@@ -42,15 +46,16 @@ class LongSpeech(TestCase):
         self.assertEqual(final.pcm[-960 * 32 :], tail.pcm[: 960 * 32])
 
     def test_single_reading_is_provisional_until_the_natural_pause(self):
-        prefix, final = windows(6400)
+        prefix, retry, final = windows(6400)
         self.assertEqual((prefix.reason, final.reason), ("draft", "pause"))
         self.assertEqual(prefix.offset_ms, final.offset_ms)
         self.assertEqual(final.voice_end_ms, 6400)
         self.assertLess(prefix.ready_ms, 4992)
         session = Mock()
-        session.preview_live.return_value = [
-            Cue(0, 3100, "First part, tentative ending", "前半句，暂时的结尾")
-        ]
+        session.recognize_live.return_value = LiveRecognition(
+            "en", ((0, 2000, "The first part, tentative ending"),)
+        )
+        session.translate_text.return_value = "前半句，暂时的结尾"
         session.transcribe_pcm.return_value = [Cue(0, 6400, "Whole", "完整译文")]
         panel, transcript, stats = io.BytesIO(), io.StringIO(), io.StringIO()
         with (
@@ -62,7 +67,7 @@ class LongSpeech(TestCase):
         ):
             render(
                 session,
-                [prefix, final],
+                [prefix, retry, final],
                 bilingual=True,
                 overlay=panel,
                 monitor=Monitor(),
@@ -72,7 +77,10 @@ class LongSpeech(TestCase):
             [(e["id"], e["phase"], e["target"]) for e in events],
             [(1, "draft", "前半句"), (1, "final", "完整译文")],
         )
-        self.assertEqual(events[0]["source"], "First part")
+        self.assertEqual(events[0]["source"], "The first part")
+        session.recognize_live.assert_called_once()
+        self.assertTrue(session.recognize_live.call_args.kwargs["draft"])
+        session.translate_text.assert_called_once_with("The first part")
         self.assertEqual(json.loads(transcript.getvalue())["target_text"], "完整译文")
         self.assertNotIn("前半句", stats.getvalue())
         metric = json.loads(stats.getvalue().removeprefix("voxora-metrics: "))
@@ -83,7 +91,7 @@ class LongSpeech(TestCase):
         self.assertEqual(session.transcribe_pcm.call_args.kwargs["overlap_ms"], 0)
 
     def test_cancel_preview_on_silent_final_dropped_final_or_eof(self):
-        preview, final = windows(6400)
+        preview, _, final = windows(6400)
         next_turn = Phrase(8000, bytes(32000), 9000, 9000, "pause")
         for sequence in ([preview], [preview, final], [preview, next_turn]):
             with (
@@ -94,7 +102,10 @@ class LongSpeech(TestCase):
                 redirect_stdout(io.StringIO()),
             ):
                 session = Mock()
-                session.preview_live.return_value = [Cue(0, 3100, "First", "试译")]
+                session.recognize_live.return_value = LiveRecognition(
+                    "en", ((0, 2000, "The first part"),)
+                )
+                session.translate_text.return_value = "试译"
                 session.transcribe_pcm.return_value = []
                 panel = io.BytesIO()
                 render(session, sequence, bilingual=False, overlay=panel)
@@ -103,6 +114,88 @@ class LongSpeech(TestCase):
                     [(x["id"], x["phase"]) for x in events],
                     [(1, "draft"), (1, "cancel")],
                 )
+
+    def test_wait_for_complete_word_or_quantity(self):
+        for text in (
+            "We have 18...",
+            "We have eighteen.",
+            "On the 23rd",
+            "We need a tele-",
+            "We need a t**t",
+            "We are looking for a b...",
+            "Working on the",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    draft_source(LiveRecognition("en", ((0, 20, text),))), ""
+                )
+        self.assertEqual(
+            draft_source(LiveRecognition("en", ((0, 20, "We have 18,000 books."),))),
+            "We have 18,000 books",
+        )
+        self.assertEqual(draft_source(LiveRecognition("ja", ())), "")
+
+    def test_retry_after_withholding_quantity_and_skip_same_language_mt(self):
+        session = Mock(target="en")
+        session.recognize_live.side_effect = [
+            LiveRecognition("en", ((0, 2000, "I bought forty"),)),
+            LiveRecognition("en", ((0, 3500, "I bought forty thousand shares"),)),
+        ]
+        session.transcribe_pcm.return_value = [Cue(0, 6400, "Complete", "Complete")]
+        panel = io.BytesIO()
+        with (
+            patch.dict(
+                os.environ, VOXORA_OVERLAY_V2="1", VOXORA_CAPTION_APPEARANCE="{}"
+            ),
+            redirect_stdout(io.StringIO()),
+        ):
+            render(session, windows(6400), bilingual=False, overlay=panel)
+        events = list(map(json.loads, panel.getvalue().splitlines()))
+        self.assertEqual(
+            [(e["phase"], e["target"]) for e in events],
+            [("draft", "I bought forty thousand shares"), ("final", "Complete")],
+        )
+        session.translate_text.assert_not_called()
+
+    def test_only_reuse_recognition_for_identical_voice_boundary(self):
+        _, probe, final = windows(2400)
+        self.assertEqual(probe.ready_ms - probe.voice_end_ms, 64)
+        recog = LiveRecognition("en", ((0, 2350, "Ready"),))
+        for item, result, reuse in [
+            (final, recog, True),
+            (final._replace(timing=None), recog, True),
+            (final._replace(reason="eof"), recog, False),
+            (final._replace(voice_end_ms=final.voice_end_ms + 32), recog, False),
+            (final._replace(offset_ms=8000, timing=None), recog, False),
+            (final, LiveRecognition("en", ()), False),
+        ]:
+            with self.subTest(reason=item.reason, offset=item.offset_ms, reuse=reuse):
+                session = Mock()
+                session.recognize_live.return_value = result
+                pending = list(transcribe(session, [probe, item]))
+                self.assertNotIn("draft", session.recognize_live.call_args.kwargs)
+                self.assertEqual(len(pending), 1)
+                self.assertEqual(session.commit_live.called, reuse)
+                self.assertEqual(session.transcribe_pcm.called, not reuse)
+                if item.timing:
+                    self.assertEqual(item.timing.reused, reuse)
+                    self.assertGreater(item.timing.guard_ms, 0)
+                if reuse:
+                    self.assertIs(session.commit_live.call_args.args[0], recog)
+
+    def test_shallow_dip_does_not_split_a_word_or_repeat_speculation(self):
+        # Two six-frame dips. Weak speech probability stays above 0.18.
+        data = (
+            [1.0] * 100 + [0.25] * 6 + [1.0] * 10 + [0.25] * 6 + [1.0] * 10 + [0.0] * 12
+        )
+        stream = io.BytesIO(bytes([8]) * 1024 * len(data))
+        probs = iter(data)
+        pieces = list(phrases(stream, 45, lambda _: next(probs), long_preview=True))
+        self.assertEqual(
+            [e.reason for e in pieces], ["draft", "preview", "draft", "pause"]
+        )
+        self.assertNotEqual(pieces[1].voice_end_ms, pieces[-1].voice_end_ms)
+        self.assertEqual(pieces[-1].voice_end_ms, 132 * 32)
 
     def test_keep_numbers_intact(self):
         self.assertEqual(

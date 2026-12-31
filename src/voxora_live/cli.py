@@ -9,7 +9,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from time import monotonic_ns
 
-from .overlay import Overlay, leading_clause
+from .overlay import Overlay, draft_source, leading_clause
 from .speech import DEFAULT_OVERLAP_MS, Phrase, split, transcribe
 from .stream import latest, speech_level
 from .timing import DraftTiming, Monitor, emit
@@ -44,25 +44,37 @@ def _preview_windows(pipeline, phrases, panel, bilingual):
             if pending.shown_ns:
                 panel.show(index, "", phase="cancel")
             pending = None
+        if isinstance(item, Phrase) and item.reason == "preview":
+            yield item
+            continue
         if isinstance(item, Phrase) and item.reason == "draft":
+            if pending and pending.shown_ns:
+                continue
             start = monotonic_ns()
             recognition = pipeline.recognize_live(
-                speech_level(item.pcm), item.offset_ms
+                speech_level(item.pcm), item.offset_ms, draft=True
             )
             decoded = monotonic_ns()
-            # Only translate the first fragment. Its ending is the least
-            # reliable part while the speaker is still talking.
-            cue = next(iter(pipeline.preview_live(recognition)), None)
+            # A partial phrase must not be completed from the previous
+            # caption. Direct translation still applies the active glossary.
+            source = draft_source(recognition)
+            target = source
+            if source and recognition.language != pipeline.target:
+                target = leading_clause(pipeline.translate_text(source))
             done = monotonic_ns()
             shown = None
-            if cue and (target := leading_clause(cue.target_text)):
-                source = leading_clause(cue.source_text) if bilingual else ""
+            if target:
+                if not bilingual:
+                    source = ""
                 panel.show(
                     index, target, source if source != target else "", phase="draft"
                 )
                 shown = monotonic_ns()
             pending = DraftTiming(
-                item.offset_ms, shown, (decoded - start) / 1e6, (done - decoded) / 1e6
+                item.offset_ms,
+                shown,
+                (decoded - start) / 1e6 + (pending.asr_ms if pending else 0),
+                (done - decoded) / 1e6 + (pending.mt_ms if pending else 0),
             )
             continue
         if pending and item.timing:
@@ -146,7 +158,10 @@ def render(pipeline, phrases, *, bilingual, overlay=None, monitor=None):
                     - item.voice_start_ms,
                     cumulative_asr_ms=record["asr_setup_ms"]
                     + record["asr_decode_ms"]
+                    + timing.guard_ms
                     + (draft.asr_ms if draft else 0),
+                    guard_asr_ms=timing.guard_ms,
+                    guard_reused=timing.reused,
                     draft_mt_ms=draft.mt_ms if draft else 0,
                 )
             emit(**record)
@@ -374,7 +389,7 @@ def main(argv=None):
                     else latest(
                         phrases,
                         on_drop=monitor.drop if monitor else None,
-                        speculative=(lambda item: item.reason == "draft")
+                        speculative=(lambda item: item.reason in ("draft", "preview"))
                         if long_preview
                         else None,
                     ),
