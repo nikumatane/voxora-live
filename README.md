@@ -75,6 +75,21 @@ native/check-update.sh "/Applications/Voxora Live.app" "build-signed/Voxora Live
 
 默认保存在 `~/Library/Application Support/Voxora/models`。如已有 Core 的标准目录，可在构建前指定 `VOXORA_MODELS`，例如 `VOXORA_MODELS="$PWD/../voxora-core/models" native/build-macos.sh`。Live 和 Pot 指向同一目录时可以共享文件，各自记住模型。GUI 始终使用面板设置，终端还支持自定义路径。
 
+模型面板分开标明音频输入、人声检测和翻译。Mac 上的 ScreenCaptureKit 采集所选应用的声音，Silero VAD 划定人声区间。这两步都无需另选下载档位。同语种只做转写，自动识别也会跳过同语种翻译。
+
+### 字幕外观
+
+停止采集，在「悬浮字幕」旁打开「外观」。预览与浮窗共用排版和绘制代码。点「应用」在本次打开的窗口中使用，点「保存为预设」会把这套设置保存在本机。点「恢复默认」后可预览出厂效果，再决定是否保存。
+
+| 外观 | 适用场景 |
+| --- | --- |
+| 悬浮（默认） | 屏幕居中靠下，深色圆角背景随文字宽度调整，译文在上，原文在下 |
+| 经典底栏 | 保留宽底栏，可改字号和背景强度 |
+| 逐句气泡 | 默认从右下向上排列，新句入列，当前句的增量与更正原位更新 |
+| 阅读栏 | 多条内容共用一块背景，方便对照上下文 |
+
+四种外观均可选显示器、九宫格位置、字号、最大宽度、文字颜色、背景不透明度和停留时长。双语顺序和外观独立。列表默认保留 4 条，支持 2–6 条。最新一句太长时会先缩小字号，必要时临时拓宽，下一句恢复原设置。定稿默认停留 8 秒，也可保持显示。浮窗鼠标穿透。
+
 ### 实时字幕
 
 1. 打开播放器或浏览器，从「音频来源」中选择一个正在运行的应用。列表按应用区分，同一浏览器里多个标签页的声音可能混在一起。
@@ -84,9 +99,13 @@ native/check-update.sh "/Applications/Voxora Live.app" "build-signed/Voxora Live
 
 「参考前文」在 Mac 窗口中默认开启。翻译时可参考同语种的上一句原文，帮助理解省略和指代。如果译文反复复述上一句，可先停止翻译，关闭「参考前文」后再开始逐句翻译。选定同语种转写时隐藏此开关。命令行默认逐句翻译，按需添加 `--context`。
 
-「字幕响应」默认选「标准」。如果觉得字幕出现得慢，停止采集后切到「低延迟」再开始。它会在较短的停顿处提前送出音频，保留所选模型和识别精度设置。短暂停顿也可能在句中出现，发现拆句影响理解时可切回「标准」。这个选项只影响实时字幕。
+「字幕响应」默认选「标准」。如果觉得字幕出现得慢，停止采集后切到「低延迟」再开始。低延迟会在较短的停顿处提前送出音频，常规安装沿用所选 Whisper 模型。短暂停顿也可能在句中出现，发现拆句影响理解时可切回「标准」。这个选项只影响实时字幕。
 
-关闭「悬浮字幕」后只在控制窗口显示。「低音量模式」使用阈值 45，背景噪声较大时可关掉，恢复阈值 180。
+**可选的 Qwen3-ASR 试用**。已安装试用依赖和本地权重时，构建前设置 `VOXORA_TRIAL_QWEN` 指向模型目录。依赖装在其他环境时，可用 `VOXORA_TRIAL_SITE` 指定对应的 site-packages 目录。构建脚本只写入路径。普通安装的下载列表仍只提供上方三个 Whisper 方案。配置试用后，模型面板可关闭本次启动的 Qwen 优先选项。仅在指定应用、低延迟、明确原声语言时使用 Qwen。自动识别、标准模式、文件模式均使用所选 Whisper。详见[试用配置](tools/foreground.md)。
+
+英语 Qwen 试用会按发言长度和停顿强度决定端点。短答遇到明确静音可在 352 毫秒后结束，2–3 秒的发言留出 224–256 毫秒，3 秒以上优先利用停顿，减少 5 秒上限切进下一个单词的机会。第一次动态草稿确认在累计 1088 毫秒人声时尝试，未取得一致结果时可能更晚。静音期间可提前识别，重新开口会使旧结果失效。
+
+同时开启「参考前文」和「悬浮字幕」时，英语试用会检查部分未完成的短语和数词。前后人声相隔不超过 512 毫秒时，最多把两个相邻窗口一起重听、重译一次，更新原来的字幕和预览。快速换人时存在误接可能，关掉「参考前文」即可停用此项。自动断句只识别人声停顿，不能保证分清说话人。关闭「悬浮字幕」后只在控制窗口显示。「低音量模式」使用阈值 45，背景噪声较大时可关掉，恢复阈值 180。
 
 打开窗口时不启动采集。实时模式不保存音频或字幕文件。
 
@@ -127,7 +146,7 @@ voxora-live models select --profile small
 ffmpeg -nostdin -loglevel error -re -i movie.mkv -vn -ac 1 -ar 16000 -f s16le - | voxora-live --stdin --source auto --target zh --bilingual
 ```
 
-标准输出为 UTF-8 JSON Lines，时间单位为毫秒。开启 `--bilingual` 才包含原文。下列数据仅展示格式。
+终端的标准输出为 UTF-8 JSON Lines，时间单位为毫秒。开启 `--bilingual` 才包含原文。下列数据仅展示格式。
 
 ```json
 {"start_ms": 3400, "end_ms": 4260, "target_text": "早上好。", "source_text": "Good morning."}
@@ -145,7 +164,7 @@ voxora-core translate movie.mkv --output movie.zh.srt --bilingual
 
 ```sh
 mkdir -p build
-swiftc -O -target "$(uname -m)-apple-macosx13.0" -parse-as-library native/VoxoraMac.swift -o build/voxora-mac
+swiftc -O -target "$(uname -m)-apple-macosx13.0" -parse-as-library native/CaptionAppearance.swift native/SubtitlePanel.swift native/VoxoraMac.swift -o build/voxora-mac
 export VOXORA_MAC="$PWD/build/voxora-mac"
 ```
 
@@ -162,7 +181,7 @@ voxora-live --system --target zh --overlay
 ```
 
 - 首次使用 ScreenCaptureKit 时，macOS 可能要求授予屏幕与系统音频录制权限。辅助程序只订阅系统音频输出，不读取麦克风或保存视频帧。受保护媒体可能无声。
-- 浮窗位于主屏幕下方，鼠标可穿透。双语模式下，同一批字幕的原文在上，译文在下。原译相同的内容只在译文行显示一次。每段推理完成时更新，闲置 5 秒后隐藏。按 Ctrl+C 结束。
+- 命令行启动的浮窗默认位于主屏幕中央靠下，鼠标可穿透。纯文本双语按原文、译文的顺序合并一批，定稿后 8 秒隐藏。按 Ctrl+C 结束。Mac 控制窗口可选择上文的四种外观。
 - 原始音频仅在内存中处理。终端会显示字幕，使用重定向保存输出时请留意字幕内容的隐私。
 
 采集启动后终端会提示 `capture ready`。在 Apple Silicon 上，可为上述命令添加 `--asr-device mps` 启用实验性 Metal 加速。需要参考同语种上一句时加 `--context`，使用这些选项前请同步更新 Core。
@@ -189,6 +208,8 @@ voxora-live --app com.apple.Safari --source ja --target zh --overlay --asr-devic
 | batch | `output_ms`、`other_ms` | 格式化、刷新字幕与写浮窗管道的耗时，以及剩余的分段处理等开销 |
 | batch | `first_ms`、`total_ms` | 从收到最后一帧人声，到发出第一条字幕、发完整批字幕。无字幕或没有可靠的人声帧时间时为空 |
 | batch | `index`、`cues`、`dropped` | 已处理批次序号、字幕条数、截至本批完成时的累计丢段数 |
+| batch · Qwen | `onset_to_first_ms`、`joined` | 按人声起点估算首次浮窗输出。续接时表示继续讲话到首次更新。未启用浮窗时为空 |
+| batch · Qwen | `cumulative_asr_ms`、`draft_mt_ms` | 累计识别（含试识别）和草稿翻译。提前完成的工作与收音重叠，复用时最终批次的解码时间可以为零 |
 | overlay | `index`、`received_ns`、`submitted_ns` | 按 `batch.overlay_index` 关联，后两个时间戳之差为浮窗读取到 AppKit 提交的时间。实际屏幕刷新另有延迟 |
 
 `total_ms` 约等于等待断句、排队、预处理、识别准备、识别迭代、翻译、输出和其他耗时之和。它不含系统采集和屏幕绘制。每段独立计算总耗时后再求分位数，不能把各阶段的 P50 相加。强制切段时，最后一帧人声可能落在一句话中间。静音、配乐、连续对白也会影响 VAD 边界。对未按原速输入的 `--stdin`，这些数值只能反映处理过程，不能估计观看延迟。RMS 模式没有逐帧到达时间，仍会报告模型分项。
@@ -247,13 +268,17 @@ PYTHONPATH=../voxora-core/src:src python3.12 -m unittest discover -s tests -v
 mkdir -p build
 swiftc -parse-as-library native/CaptionLanguages.swift native/tests/CaptionLanguagesTests.swift -o build/test-languages
 build/test-languages
-swiftc -parse-as-library native/ModelStore.swift native/FileJob.swift native/LiveSession.swift native/tests/LiveSessionTests.swift -o build/test-session
+swiftc -parse-as-library native/CaptionAppearance.swift native/tests/CaptionAppearanceTests.swift -o build/test-appearance
+build/test-appearance
+swiftc -parse-as-library native/CaptionAppearance.swift native/SubtitlePanel.swift native/tests/SubtitlePanelTests.swift -o build/test-panel
+build/test-panel
+swiftc -parse-as-library native/CaptionAppearance.swift native/ModelStore.swift native/FileJob.swift native/LiveSession.swift native/tests/LiveSessionTests.swift -o build/test-session
 build/test-session
-swiftc -parse-as-library native/ModelStore.swift native/FileJob.swift native/LiveSession.swift native/tests/FileJobTests.swift -o build/test-file
+swiftc -parse-as-library native/CaptionAppearance.swift native/ModelStore.swift native/FileJob.swift native/LiveSession.swift native/tests/FileJobTests.swift -o build/test-file
 build/test-file
 swiftc -parse-as-library native/ModelStore.swift native/tests/ModelStoreTests.swift -o build/test-model-store
 build/test-model-store
-swiftc -parse-as-library -DVOXORA_TIMING_TESTS native/VoxoraMac.swift native/tests/CaptureTimingTests.swift -o build/test-capture-timing
+swiftc -parse-as-library -DVOXORA_TIMING_TESTS native/CaptionAppearance.swift native/SubtitlePanel.swift native/VoxoraMac.swift native/tests/CaptureTimingTests.swift -o build/test-capture-timing
 build/test-capture-timing
 native/tests/BuildSigningTests.sh
 ```
