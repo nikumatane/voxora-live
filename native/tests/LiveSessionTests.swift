@@ -15,6 +15,11 @@ struct LiveSessionTests {
             error.write(Data("Unexpected --low-latency flag for \(args[1])\n".utf8))
             exit(4)
         }
+        if args[1] == "test.no-context" {
+            precondition(args.suffix(2) == ["--glossary", "/tmp/AI 术语.json"])
+        } else {
+            precondition(!args.contains("--glossary"))
+        }
         if args[1] == "test.missing" {
             error.write(Data("voxora-mac: App not found\nvoxora-live: capture stopped".utf8))
             exit(1)
@@ -161,14 +166,15 @@ struct LiveSessionTests {
         session.stop()
         await expect(.idle)
 
+        let glossary = URL(fileURLWithPath: "/tmp/AI 术语.json")
         session.start(bundleID: "test.no-context", source: "en", target: "ja",
-                      bilingual: true, overlay: false, threshold: 45, context: false)
+                      bilingual: true, overlay: false, threshold: 45, context: false, glossary: glossary)
         await expect(.running, rows: true)
         session.stop()
         await expect(.idle)
 
         session.start(bundleID: "test.transcribe", source: "zh", target: "zh",
-                      bilingual: true, overlay: false, threshold: 45)
+                      bilingual: true, overlay: false, threshold: 45, glossary: glossary)
         await expect(.running, rows: true)
         precondition(session.captions.last?.source == "" && session.captions.last?.target == "你好")
         precondition(session.message == "正在转写")

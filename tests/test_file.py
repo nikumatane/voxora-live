@@ -34,6 +34,13 @@ class FileCLI(unittest.TestCase):
     def events(self):
         return [json.loads(line) for line in self.out.getvalue().splitlines()]
 
+    def test_local_glossary_is_forwarded_to_core(self):
+        terms = self.root / "术语 1.json"
+        terms.write_text('{"token":"词元"}', encoding="utf-8")
+        self.build.return_value.transcribe.return_value = [Cue(0, 200, "token", "词元")]
+        self.assertEqual(main(self.argv + ["--glossary", str(terms)]), 0)
+        self.assertEqual(self.build.call_args.args[0].glossary, terms)
+
     def test_preview_progress_and_export(self):
         def transcribe(path, *, smart, progress):
             self.assertTrue(smart)

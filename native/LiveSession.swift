@@ -88,7 +88,7 @@ final class LiveSession: ObservableObject {
     func start(bundleID: String, source: String, target: String,
                bilingual: Bool, overlay: Bool, threshold: Int, context: Bool = true,
                lowLatency: Bool = false, appearance: CaptionAppearance = .init(),
-               useQwen: Bool = false) {
+               useQwen: Bool = false, glossary: URL? = nil) {
         guard process == nil else { return }
         guard !bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             phase = .failed
@@ -101,6 +101,7 @@ final class LiveSession: ObservableObject {
         if lowLatency { args.append("--low-latency") }
         if bilingual { args.append("--bilingual") }
         if overlay { args.append("--overlay") }
+        if let glossary, source != target { args += ["--glossary", glossary.path] }
         transcribing = source == target
         var settings = appearance
         settings.bilingual = bilingual && !transcribing
@@ -109,12 +110,13 @@ final class LiveSession: ObservableObject {
 
     func selectFile() { fileNotice = nil }
 
-    func startFile(input: URL, source: String, target: String, bilingual: Bool, context: Bool, smart: Bool) {
+    func startFile(input: URL, source: String, target: String, bilingual: Bool, context: Bool,
+                   smart: Bool, glossary: URL? = nil) {
         guard process == nil else { return }
         fileNotice = nil
         do {
             let job = try FileJob(input: input, source: source, target: target, bilingual: bilingual,
-                                  context: context, smart: smart)
+                                  context: context, smart: smart, glossary: glossary)
             fileJob = job
             launch(job.arguments)
         } catch {

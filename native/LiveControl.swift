@@ -11,8 +11,13 @@ final class LiveOptions: ObservableObject {
 
     @Published private(set) var applications: [SourceApp] = []
     @Published var selection = ""
-    @Published var source = "auto"
-    @Published var target = CaptionLanguages.defaultTarget
+    @Published var source = "auto" {
+        didSet { if source != oldValue { glossary = nil } }
+    }
+    @Published var target = CaptionLanguages.defaultTarget {
+        didSet { if target != oldValue { glossary = nil } }
+    }
+    @Published var glossary: URL?
     @Published var appearance = CaptionAppearance.saved()
     @Published var fileBilingual = true
     @Published var context = true
@@ -45,13 +50,14 @@ final class LiveOptions: ObservableObject {
         if fileMode {
             guard let input else { return }
             session.startFile(input: input, source: source, target: target, bilingual: fileBilingual,
-                              context: fileContext, smart: smart)
+                              context: fileContext, smart: smart, glossary: glossary)
             return
         }
         guard applications.contains(where: { $0.id == selection }) else { return }
         session.start(bundleID: selection, source: source, target: target,
                       bilingual: appearance.bilingual, overlay: overlay, threshold: quiet ? 45 : 180,
-                      context: context, lowLatency: lowLatency, appearance: appearance, useQwen: usingQwen)
+                      context: context, lowLatency: lowLatency, appearance: appearance,
+                      useQwen: usingQwen, glossary: glossary)
     }
 }
 
@@ -192,6 +198,31 @@ struct LiveControl: View {
         if panel.runModal() == .OK, let url = panel.url { choose(url) }
     }
 
+    private func openGlossary() {
+        let panel = NSOpenPanel()
+        panel.title = "选择翻译术语表"
+        panel.message = #"选择 UTF-8 编码的 JSON 文件，例如 {"token": "词元"}。更换语言或退出后会清除选择。"#
+        panel.allowedContentTypes = [.json]
+        if panel.runModal() == .OK, let url = panel.url { options.glossary = url }
+    }
+
+    private var glossaryMenu: some View {
+        Menu {
+            if let url = options.glossary {
+                Text(url.lastPathComponent)
+                Button("更换术语表…", action: openGlossary)
+                Button("取消使用") { options.glossary = nil }
+            } else {
+                Button("选择 JSON 文件…", action: openGlossary)
+            }
+        } label: {
+            Label("术语表", systemImage: options.glossary == nil ? "book.closed" : "checkmark.circle.fill")
+        }
+        .fixedSize().controlSize(.regular)
+        .help(options.glossary?.path ?? "用本地词表提示翻译模型，切换语言时清除选择")
+        .accessibilityValue(options.glossary?.lastPathComponent ?? "未使用")
+    }
+
     private func exportFile() {
         guard let result = session.fileResult else { return }
         let panel = NSSavePanel()
@@ -232,6 +263,7 @@ struct LiveControl: View {
                 choices("原声语言", $options.source, languages.sources)
                 Image(systemName: "arrow.right").foregroundStyle(.secondary)
                 choices("目标语言", $options.target, languages.targets)
+                if options.source != options.target { glossaryMenu }
             }
             if !fileMode {
                 HStack(spacing: 12) {

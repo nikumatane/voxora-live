@@ -17,6 +17,9 @@ from .timing import emit
 
 
 def build_session(args, directory: Path):
+    from voxora_core.cli import load_glossary
+
+    glossary = load_glossary(args)
     if site := os.environ.get("VOXORA_TRIAL_SITE"):
         if not Path(site).is_absolute() or not Path(site).is_dir():
             raise ValueError("VOXORA_TRIAL_SITE 需要本地依赖目录的绝对路径")
@@ -41,7 +44,12 @@ def build_session(args, directory: Path):
         raise RuntimeError(f"Qwen3-ASR 试用缺少本地依赖。{exc}") from exc
 
     return Pipeline.from_engines(
-        asr, mt, source=args.source, target=args.target, context=args.context
+        asr,
+        mt,
+        source=args.source,
+        target=args.target,
+        context=args.context,
+        glossary=glossary,
     )
 
 

@@ -66,6 +66,47 @@ class DesktopPreviewTests(unittest.TestCase):
             SimpleNamespace(language="en"),
         )
 
+    def test_qwen_uses_selected_glossary_without_context(self):
+        terms = Path(self.site) / "本地 术语.json"
+        terms.write_text('{"morning":"清晨"}', encoding="utf-8")
+        chat = self.mt.return_value.create_chat_completion
+        chat.return_value = iter(
+            [{"choices": [{"delta": {"content": "清晨好"}, "finish_reason": "stop"}]}]
+        )
+        self.assertEqual(
+            main(
+                [
+                    "--app",
+                    "example",
+                    "--source",
+                    "en",
+                    "--low-latency",
+                    "--glossary",
+                    str(terms),
+                ]
+            ),
+            0,
+        )
+        self.assertIn("morning → 清晨", chat.call_args.kwargs["messages"][0]["content"])
+        self.assertNotIn("清晨", self.log.getvalue())
+
+    def test_bad_glossary_stops_before_loading_qwen_or_opening_capture(self):
+        with patch("voxora_live.cli.helper") as helper, self.assertRaises(SystemExit):
+            main(
+                [
+                    "--app",
+                    "example",
+                    "--source",
+                    "en",
+                    "--low-latency",
+                    "--glossary",
+                    str(Path(self.site) / "missing.json"),
+                ]
+            )
+        self.assertIn("voxora-live: 无法读取术语表", self.log.getvalue())
+        helper.assert_not_called()
+        self.qwen.assert_not_called()
+
     def test_dynamic_drafts_only_reach_overlay_and_final_uses_selected_model(self):
         def translate(**kwargs):
             if kwargs.get("stream"):

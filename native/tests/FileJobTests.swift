@@ -27,7 +27,8 @@ struct FileJobTests {
         }
         if name == "坏数据" { emit("corrupt"); return }
         if name == "双语 示例" {
-            guard args[10...] == ["--context", "--smart", "--bilingual"] else { exit(3) }
+            guard args[10...] == ["--context", "--smart", "--bilingual",
+                                   "--glossary", "/tmp/AI 术语.json"] else { exit(3) }
         } else if name == "同语种" {
             guard args[7] == "en", args.count == 10 else { exit(4) }
         }
@@ -61,10 +62,11 @@ struct FileJobTests {
         defer { try? fm.removeItem(at: root) }
         let session = LiveSession()
         defer { session.shutdown() }
-        func begin(_ name: String) {
+        func begin(_ name: String, glossary: URL? = nil) {
             session.startFile(input: root.appendingPathComponent(name + ".mp4"),
                               source: "en", target: name == "同语种" ? "en" : "zh",
-                              bilingual: name != "无时长", context: true, smart: name != "同语种")
+                              bilingual: name != "无时长", context: true, smart: name != "同语种",
+                              glossary: glossary)
         }
         func wait(_ ready: () -> Bool) async {
             for _ in 0..<500 {
@@ -78,7 +80,8 @@ struct FileJobTests {
                           bilingual: true, overlay: false, threshold: 45)
         }
 
-        begin("双语 示例")
+        let glossary = URL(fileURLWithPath: "/tmp/AI 术语.json")
+        begin("双语 示例", glossary: glossary)
         let first = session.fileJob!.output
         await wait { session.phase == .idle }
         let finished = session.fileResult!
@@ -131,7 +134,7 @@ struct FileJobTests {
         await wait { session.phase == .idle }
         precondition(session.fileResult?.durationMS == nil && session.fileResult?.captions.last?.source == "")
         precondition(!fm.fileExists(atPath: first.path))
-        begin("同语种")
+        begin("同语种", glossary: glossary)
         await wait { session.phase == .idle }
         let final = session.fileResult!
         precondition(final.suggestedName == "同语种.en.srt" && final.captions.last?.target == "Hello")

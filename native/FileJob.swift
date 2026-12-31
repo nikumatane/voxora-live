@@ -21,7 +21,8 @@ struct FileJob {
         let source_text, target_text: String?
     }
 
-    init(input: URL, source: String, target: String, bilingual: Bool, context: Bool, smart: Bool) throws {
+    init(input: URL, source: String, target: String, bilingual: Bool, context: Bool,
+         smart: Bool, glossary: URL? = nil) throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("Voxora-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
@@ -36,6 +37,7 @@ struct FileJob {
         if context && source != target { args.append("--context") }
         if smart { args.append("--smart") }
         if self.bilingual { args.append("--bilingual") }
+        if let glossary, source != target { args += ["--glossary", glossary.path] }
         arguments = args
     }
 
