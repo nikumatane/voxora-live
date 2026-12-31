@@ -1,7 +1,8 @@
 import io
 import unittest
+from unittest.mock import Mock, patch
 
-from voxora_live.speech import Phrase, phrases
+from voxora_live.speech import Phrase, phrases, split, transcribe
 
 
 def pcm(ms, value=0):
@@ -18,6 +19,21 @@ def recording_detector(seen):
         return detect(frame)
 
     return record
+
+
+def conversation(raw, **options):
+    return list(
+        phrases(
+            io.BytesIO(raw),
+            45,
+            detect,
+            low_latency=True,
+            adaptive=True,
+            conversational=True,
+            overlap_ms=0,
+            **options,
+        )
+    )
 
 
 class ShortReads(io.BytesIO):
@@ -39,7 +55,9 @@ class SpeechTests(unittest.TestCase):
         raw = pcm(384, 100) + pcm(96, 500)
         scores = iter([0.4] * 12 + [0.5, 0.4, 0.35])
         result = list(phrases(io.BytesIO(raw), 45, lambda _: next(scores)))
-        self.assertEqual(result, [Phrase(64, raw[64 * 32 :], 480, 480, "eof")])
+        self.assertEqual(
+            result, [Phrase(64, raw[64 * 32 :], 480, 480, "eof", voice_start_ms=384)]
+        )
 
     def test_pause_budget_shortens_as_speech_gets_longer(self):
         for voice, pause in [(320, 640), (2400, 256), (3840, 160)]:
@@ -47,7 +65,8 @@ class SpeechTests(unittest.TestCase):
                 raw = pcm(voice, 500) + pcm(pause)
                 result = list(phrases(io.BytesIO(raw + pcm(320)), 45, detect))
                 self.assertEqual(
-                    result, [Phrase(0, raw, voice + pause, voice, "pause")]
+                    result,
+                    [Phrase(0, raw, voice + pause, voice, "pause", voice_start_ms=0)],
                 )
 
     def test_low_latency_waits_for_a_gap_and_protects_short_replies(self):
@@ -58,13 +77,14 @@ class SpeechTests(unittest.TestCase):
                     phrases(io.BytesIO(raw + pcm(320)), 45, detect, low_latency=True)
                 )
                 self.assertEqual(
-                    result, [Phrase(0, raw, voice + pause, voice, "pause")]
+                    result,
+                    [Phrase(0, raw, voice + pause, voice, "pause", voice_start_ms=0)],
                 )
         # A two-frame gap in ongoing speech must not split the phrase.
         raw = pcm(2400, 500) + pcm(64) + pcm(320, 500)
         self.assertEqual(
             list(phrases(io.BytesIO(raw), 45, detect, low_latency=True)),
-            [Phrase(0, raw, 2784, 2784, "eof")],
+            [Phrase(0, raw, 2784, 2784, "eof", voice_start_ms=0)],
         )
 
     def test_low_latency_preserves_forced_overlap_and_continuation_grace(self):
@@ -72,8 +92,83 @@ class SpeechTests(unittest.TestCase):
         first, second = phrases(io.BytesIO(raw), 45, detect, low_latency=True)
         self.assertEqual((first.ready_ms, first.reason), (4992, "len"))
         self.assertEqual(
-            second, Phrase(4032, raw[4032 * 32 : 5568 * 32], 5568, 5312, "pause")
+            second,
+            Phrase(
+                4032,
+                raw[4032 * 32 : 5568 * 32],
+                5568,
+                5312,
+                "pause",
+                voice_start_ms=4992,
+            ),
         )
+
+    def test_conversation_keeps_brief_pauses_but_separates_replies(self):
+        for voice, gap, windows in [
+            (320, 352, 2),
+            (960, 160, 1),
+            (1600, 320, 1),
+            (2400, 160, 1),
+            (2400, 384, 2),
+            (3776, 128, 2),
+        ]:
+            with self.subTest(voice=voice, gap=gap):
+                raw = pcm(voice, 500) + pcm(gap) + pcm(960, 500) + pcm(512)
+                result = conversation(raw)
+                self.assertEqual(len(result), windows)
+                self.assertEqual(result[-1].voice_end_ms, voice + gap + 960)
+                if windows == 1:
+                    self.assertEqual(result[0].pcm, raw[: result[0].ready_ms * 32])
+                else:
+                    self.assertEqual(result[0].voice_end_ms, voice)
+        self.assertEqual(conversation(pcm(320, 500) + pcm(512))[0].ready_ms, 672)
+        with self.assertRaisesRegex(ValueError, "adaptive"):
+            list(phrases(io.BytesIO(b""), 45, detect, conversational=True))
+
+    def test_conversation_previews_cover_the_pause_and_follow_resumed_speech(self):
+        raw = pcm(2400, 500) + pcm(160) + pcm(320, 500) + pcm(512)
+        first, second, final = conversation(raw, preview="guard")
+        self.assertEqual([first.reason, second.reason], ["preview", "preview"])
+        self.assertEqual([first.voice_end_ms, second.voice_end_ms], [2400, 2880])
+        self.assertEqual(second.voice_end_ms, final.voice_end_ms)
+        self.assertEqual(final.ready_ms - second.ready_ms, 160)
+        self.assertEqual(conversation(raw), [final])
+
+    def test_plain_conversation_transcribes_once_without_timing_or_previews(self):
+        raw = pcm(512) + pcm(2400, 500) + pcm(160) + pcm(320, 500) + pcm(512)
+        session = Mock()
+        with patch("voxora_live.speech.SileroVAD", return_value=detect):
+            events = split(
+                io.BytesIO(raw),
+                45,
+                "silero",
+                960,
+                low_latency=True,
+                conversational=True,
+            )
+            [(item, _, _)] = transcribe(session, events)
+        self.assertIsNone(item.timing)
+        self.assertEqual(
+            (item.reason, item.offset_ms, item.voice_start_ms), ("pause", 192, 512)
+        )
+        self.assertEqual(item.voice_end_ms, 3392)
+        session.transcribe_pcm.assert_called_once()
+
+    def test_conversation_drafts_count_speech_only_and_keep_the_forced_limit(self):
+        raw = pcm(320) + pcm(800, 500) + pcm(160) + pcm(4480, 500) + pcm(320)
+        events = conversation(raw, dynamic=True)
+        self.assertEqual(
+            [(e.reason, e.ready_ms) for e in events],
+            [
+                ("probe", 320 + 768),
+                ("draft", 320 + 1088 + 160),
+                ("draft", 320 + 1792 + 160),
+                ("len", 320 + 4992),
+                ("pause", 320 + 800 + 160 + 4480 + 256),
+            ],
+        )
+        for event in events:
+            self.assertEqual(event.pcm, raw[event.offset_ms * 32 : event.ready_ms * 32])
 
     def test_forced_cuts_reuse_only_the_tail_without_feeding_it_to_vad_twice(self):
         raw = b"".join(pcm(32, 100 + i) for i in range(320))
@@ -104,7 +199,10 @@ class SpeechTests(unittest.TestCase):
         first, second = phrases(io.BytesIO(raw), 45, detect)
         self.assertEqual(first.reason, "len")
         self.assertEqual(
-            second, Phrase(5312, pcm(320) + pcm(160, -500), 5792, 5792, "eof")
+            second,
+            Phrase(
+                5312, pcm(320) + pcm(160, -500), 5792, 5792, "eof", voice_start_ms=5632
+            ),
         )
 
     def test_residual_frames_do_not_retranslate_the_old_tail(self):
@@ -124,6 +222,6 @@ class SpeechTests(unittest.TestCase):
 
         result = list(phrases(ShortReads(raw), 45, recording_detector(seen)))
         self.assertEqual(seen, [pcm(32, 500)] * 3 + [pcm(5, 500) + pcm(27)])
-        self.assertEqual(result, [Phrase(0, raw, 101, 101, "eof")])
+        self.assertEqual(result, [Phrase(0, raw, 101, 101, "eof", voice_start_ms=0)])
         with self.assertRaisesRegex(ValueError, "16-bit"):
             list(phrases(ShortReads(raw + b"x"), 45, detect))

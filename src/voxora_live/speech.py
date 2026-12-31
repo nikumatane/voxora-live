@@ -53,6 +53,7 @@ def phrases(
     timed: bool = False,
     preview: str = "off",
     adaptive: bool = False,
+    conversational: bool = False,
     draft: bool = False,
     agreement: bool = False,
     dynamic: bool = False,
@@ -60,11 +61,18 @@ def phrases(
     longer: bool = False,
     flush_idle: bool = False,
 ) -> Iterator[Phrase]:
-    """Keep speech-gated pre-roll and recycle audio only at forced boundaries."""
+    """Keep speech-gated pre-roll and recycle audio only at forced boundaries.
+
+    Conversational mode protects brief mid-sentence pauses and overlaps more
+    of the remaining silence with a guarded recognition when enabled.
+    """
     if preview not in ("off", "guard", "broad"):
         raise ValueError("invalid preview policy")
     if adaptive and not low_latency:
         raise ValueError("adaptive pauses require low latency splitting")
+    if conversational and not adaptive:
+        raise ValueError("conversational pauses require adaptive splitting")
+    draft_steps = (34, 56) if conversational else (40, 66)
     max_steps = LONG_STEPS if longer else MAX_STEPS
     pre = deque(maxlen=PRE_STEPS)
     frames = []
@@ -104,8 +112,9 @@ def phrases(
                 continue
             frames.extend(pre)
             pre.clear()
-            if timed:
-                onset = (position - len(block)) // BYTES_PER_MS
+            # Inter-phrase silence excludes pre-roll and recycled audio, even
+            # when the user turns off wall-clock performance measurements.
+            onset = (position - len(block)) // BYTES_PER_MS
         vad_ns += cost
         frames.append(block)
         steps += 1
@@ -129,7 +138,16 @@ def phrases(
             pause = 8
         else:
             pause = 5
-        if adaptive:
+        if conversational:
+            # Finish short answers sooner. Near the hard cap, holding a
+            # natural pause can instead force a cut in the next word.
+            if span_ms >= 3000:
+                pause = 3 if prob <= 0.12 else 6
+            elif span_ms >= 2000:
+                pause = 7 if prob <= 0.12 else 8
+            elif not continuation and prob <= 0.08:
+                pause = 11
+        elif adaptive:
             # A weak dip in speech probability often occurs mid-word. A very
             # clear pause after a short reply can be confirmed sooner.
             if span_ms >= 2000 and prob > 0.12:
@@ -150,14 +168,19 @@ def phrases(
             elif dynamic:
                 # A third look is consumed only if earlier translations disagreed.
                 probe = speaking and voiced == 24
-                prefix = speaking and voiced in (40, 66) and span_ms <= 3500
+                prefix = speaking and voiced in draft_steps and span_ms <= 3500
+            # Begin speculative recognition during silence. A resumed
+            # voice invalidates the proposal before it can be committed.
+            guard_steps = 5
+            if conversational:
+                guard_steps = 2 if span_ms >= 2000 else 3
             if (
                 prefix
                 or probe
                 or (
                     voiced >= 3
                     and (
-                        (preview == "guard" and quiet == 5 and not tail)
+                        (preview == "guard" and quiet == guard_steps and not tail)
                         or (preview == "broad" and quiet == 2)
                     )
                 )
@@ -206,7 +229,16 @@ def phrases(
         )
 
 
-def split(stream, threshold, vad, overlap_ms, *, low_latency=False, timed=False):
+def split(
+    stream,
+    threshold,
+    vad,
+    overlap_ms,
+    *,
+    low_latency=False,
+    timed=False,
+    conversational=False,
+):
     if vad == "rms":
         source = segments(stream, threshold)
         if not timed:
@@ -230,6 +262,8 @@ def split(stream, threshold, vad, overlap_ms, *, low_latency=False, timed=False)
         overlap_ms=overlap_ms,
         low_latency=low_latency,
         timed=timed,
+        adaptive=conversational,
+        conversational=conversational,
     )
 
 
