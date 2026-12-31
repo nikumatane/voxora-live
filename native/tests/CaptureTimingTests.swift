@@ -1,4 +1,4 @@
-// swiftc -parse-as-library -DVOXORA_TIMING_TESTS VoxoraMac.swift tests/CaptureTimingTests.swift -o /tmp/timing-tests
+// swiftc -parse-as-library -DVOXORA_TIMING_TESTS CaptionAppearance.swift SubtitlePanel.swift VoxoraMac.swift tests/CaptureTimingTests.swift -o /tmp/timing-tests
 import CoreMedia
 import Foundation
 

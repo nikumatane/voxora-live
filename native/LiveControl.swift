@@ -13,11 +13,15 @@ final class LiveOptions: ObservableObject {
     @Published var selection = ""
     @Published var source = "auto"
     @Published var target = CaptionLanguages.defaultTarget
-    @Published var bilingual = true
+    @Published var appearance = CaptionAppearance.saved()
+    @Published var fileBilingual = true
     @Published var context = true
     @Published var overlay = true
     @Published var quiet = true
     @Published var lowLatency = false
+    let qwenAvailable = !(liveEnvironment()["VOXORA_TRIAL_QWEN"] ?? "").isEmpty
+    @Published var preferQwen = true
+    var usingQwen: Bool { qwenAvailable && preferQwen && !fileMode && lowLatency && source != "auto" }
     @Published var fileMode = false
     @Published var input: URL?
     @Published var smart = true
@@ -40,14 +44,14 @@ final class LiveOptions: ObservableObject {
     func start(_ session: LiveSession) {
         if fileMode {
             guard let input else { return }
-            session.startFile(input: input, source: source, target: target, bilingual: bilingual,
+            session.startFile(input: input, source: source, target: target, bilingual: fileBilingual,
                               context: fileContext, smart: smart)
             return
         }
         guard applications.contains(where: { $0.id == selection }) else { return }
         session.start(bundleID: selection, source: source, target: target,
-                      bilingual: bilingual, overlay: overlay, threshold: quiet ? 45 : 180,
-                      context: context, lowLatency: lowLatency)
+                      bilingual: appearance.bilingual, overlay: overlay, threshold: quiet ? 45 : 180,
+                      context: context, lowLatency: lowLatency, appearance: appearance, useQwen: usingQwen)
     }
 }
 
@@ -57,6 +61,7 @@ struct LiveControl: View {
     @ObservedObject var models: ModelStore
     let languages: CaptionLanguages
     @State private var showModels = false
+    @State private var showAppearance = false
     @State private var showMetrics = false
     @State private var confirmReplacement = false
     @State private var invalidDrop = false
@@ -92,7 +97,7 @@ struct LiveControl: View {
                 Button {
                     showModels = true
                 } label: {
-                    Label(models.catalog?.current?.name ?? "模型设置", systemImage: "shippingbox")
+                    Label(options.usingQwen && installed ? "Qwen3-ASR · 试用" : models.catalog?.current?.name ?? "模型设置", systemImage: "shippingbox")
                         .lineLimit(1)
                 }
                 .disabled(active || models.busy)
@@ -140,9 +145,14 @@ struct LiveControl: View {
             options.refresh(session)
             models.refresh()
         }
-        .sheet(isPresented: $showModels) { ModelSettings(store: models) }
+        .sheet(isPresented: $showModels) {
+            ModelSettings(store: models, options: options)
+        }
+        .sheet(isPresented: $showAppearance) {
+            AppearanceSettings(appearance: $options.appearance, transcribing: options.source == options.target)
+        }
         .dropDestination(for: URL.self) { urls, _ in
-            guard !active, !showModels else { return false }
+            guard !active, !showModels, !showAppearance else { return false }
             guard urls.count == 1, let url = urls.first, url.isFileURL,
                   (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else {
                 invalidDrop = true
@@ -243,7 +253,7 @@ struct LiveControl: View {
                 if options.source == options.target {
                     Text("同语种，仅转写").foregroundStyle(.secondary)
                 } else {
-                    Toggle("双语字幕", isOn: $options.bilingual)
+                    Toggle("双语字幕", isOn: fileMode ? $options.fileBilingual : $options.appearance.bilingual)
                     Spacer(minLength: 6)
                     Toggle("参考前文", isOn: fileMode ? $options.fileContext : $options.context)
                         .help("翻译时参考上一句原文。遇到译文重复上一句时可以关闭。")
@@ -254,6 +264,11 @@ struct LiveControl: View {
                         .help("翻译前合并间隔较短、语义未完的中英日片段。")
                 } else if !fileMode {
                     Toggle("悬浮字幕", isOn: $options.overlay)
+                    Button { showAppearance = true } label: {
+                        Label("外观", systemImage: "slider.horizontal.3")
+                    }
+                    .buttonStyle(.borderless).padding(.leading, 6)
+                    .help("设置悬浮字幕的样式、位置和停留时间")
                     Spacer(minLength: 6)
                     Toggle("低音量模式", isOn: $options.quiet)
                         .help("提高对轻声的敏感度。背景音乐频繁触发识别时可以关闭。")
@@ -490,6 +505,13 @@ struct LiveMetricsView: View {
                 Divider()
                 Text("单独计时 · 不累加到 P50 / P95").fontWeight(.semibold)
                 VStack(spacing: 3) {
+                    if let batch = session.metrics.last {
+                        if let first = batch.onset_to_first_ms {
+                            timing(batch.joined == true ? "续讲到首次更新" : "开口到浮窗首字", first)
+                        }
+                        if let asr = batch.cumulative_asr_ms { timing("识别合计（含提前识别）", asr) }
+                        if let draft = batch.draft_mt_ms { timing("草稿翻译", draft) }
+                    }
                     if let capture = session.captureMetric {
                         if let delay = capture.capture_ms, delay >= 0 { timing("采集延迟（近 1 秒均值）", delay) }
                         timing("写入 PCM（近 1 秒均值）", capture.pcm_ms)

@@ -131,49 +131,6 @@ private func beginCapture(bundle: String?, sink: AudioSink) async throws -> SCSt
     return stream
 }
 
-@MainActor
-private final class SubtitlePanel {
-    let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
-                        backing: .buffered, defer: false)
-    let label = NSTextField(wrappingLabelWithString: "")
-    var expiry: Timer?
-
-    init() {
-        panel.isOpaque = false
-        panel.backgroundColor = .black.withAlphaComponent(0.75)
-        panel.level = .floating
-        panel.ignoresMouseEvents = true
-        panel.hidesOnDeactivate = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        label.font = .systemFont(ofSize: 24, weight: .medium)
-        label.textColor = .white
-        label.alignment = .center
-        label.maximumNumberOfLines = 0
-        panel.contentView?.addSubview(label)
-    }
-
-    func show(_ text: String, index: Int, receivedNS: UInt64) {
-        guard let screen = NSScreen.main?.visibleFrame else { return }
-        let width = min(980, screen.width * 0.82)
-        label.stringValue = text
-        label.preferredMaxLayoutWidth = width - 40
-        let height = ceil(label.fittingSize.height)
-        panel.setFrame(NSRect(x: screen.midX - width/2, y: screen.minY + 70,
-                              width: width, height: height + 24), display: true)
-        label.frame = NSRect(x: 20, y: 12, width: width - 40, height: height)
-        panel.orderFrontRegardless()
-        if timingEnabled && !text.isEmpty {
-            let submitted = DispatchTime.now().uptimeNanoseconds
-            report(["event": "overlay", "index": index, "received_ns": receivedNS,
-                    "submitted_ns": submitted, "visible": panel.isVisible])
-        }
-        expiry?.invalidate()
-        expiry = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
-            DispatchQueue.main.async { self?.panel.orderOut(nil) }
-        }
-    }
-}
-
 #if !VOXORA_TIMING_TESTS
 @main
 #endif
@@ -210,7 +167,11 @@ struct VoxoraMac {
                     let received = timingEnabled ? DispatchTime.now().uptimeNanoseconds : 0
                     if !text.isEmpty { index += 1 }
                     DispatchQueue.main.async { [index] in
-                        panel.show(text, index: index, receivedNS: received)
+                        let visible = panel.show(text, index: index)
+                        if timingEnabled && !text.isEmpty {
+                            report(["event": "overlay", "index": index, "received_ns": received,
+                                    "submitted_ns": DispatchTime.now().uptimeNanoseconds, "visible": visible])
+                        }
                     }
                 }
                 DispatchQueue.main.async {

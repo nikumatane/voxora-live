@@ -26,8 +26,9 @@ plist="$app/Contents/Info.plist"
 mkdir -p "$bin" "$app/Contents/Resources"
 print -r -- "$languages" > "$app/Contents/Resources/languages.json"
 flags=(-target arm64-apple-macosx13.0 -swift-version 5 -O -parse-as-library)
-swiftc "${flags[@]}" "$src/VoxoraMac.swift" -o "$bin/voxora-mac"
-swiftc "${flags[@]}" "$src/ModelStore.swift" "$src/ModelSettings.swift" "$src/CaptionLanguages.swift" "$src/FileJob.swift" "$src/LiveSession.swift" "$src/LiveControl.swift" "$src/VoxoraLive.swift" -o "$bin/VoxoraLive"
+overlay=("$src/CaptionAppearance.swift" "$src/SubtitlePanel.swift")
+swiftc "${flags[@]}" "${overlay[@]}" "$src/VoxoraMac.swift" -o "$bin/voxora-mac"
+swiftc "${flags[@]}" "${overlay[@]}" "$src/AppearanceSettings.swift" "$src/ModelStore.swift" "$src/ModelSettings.swift" "$src/CaptionLanguages.swift" "$src/FileJob.swift" "$src/LiveSession.swift" "$src/LiveControl.swift" "$src/VoxoraLive.swift" -o "$bin/VoxoraLive"
 swift "$src/Icon.swift" "$app/Contents/Resources/AppIcon.icns"
 
 plutil -create xml1 "$plist"
@@ -46,6 +47,16 @@ plutil -insert VoxoraPaths.VOXORA_LIVE -string "${engine:a}" "$plist"
 
 if [[ -n "${VOXORA_MODELS:-}" ]]; then
     plutil -insert VoxoraPaths.VOXORA_MODELS -string "${VOXORA_MODELS:a}" "$plist"
+fi
+
+# Optional, pre-installed ASR trial. No model or Python package is copied.
+if [[ -n "${VOXORA_TRIAL_QWEN:-}" ]]; then
+    [[ -d "$VOXORA_TRIAL_QWEN" ]] || { echo "Missing Qwen directory" >&2; exit 1; }
+    plutil -insert VoxoraPaths.VOXORA_TRIAL_QWEN -string "${VOXORA_TRIAL_QWEN:a}" "$plist"
+    if [[ -n "${VOXORA_TRIAL_SITE:-}" ]]; then
+        [[ -d "$VOXORA_TRIAL_SITE" ]] || { echo "Missing Qwen dependencies" >&2; exit 1; }
+        plutil -insert VoxoraPaths.VOXORA_TRIAL_SITE -string "${VOXORA_TRIAL_SITE:a}" "$plist"
+    fi
 fi
 
 codesign --force --sign "$identity" --identifier com.nikumatane.voxora.live.capture "$bin/voxora-mac"

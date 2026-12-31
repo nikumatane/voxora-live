@@ -6,6 +6,7 @@ extension ModelStore.Catalog {
 
 struct ModelSettings: View {
     @ObservedObject var store: ModelStore
+    @ObservedObject var options: LiveOptions
     @Environment(\.dismiss) private var dismiss
     @State private var choice = ""
     @State private var host = "huggingface"
@@ -24,6 +25,7 @@ struct ModelSettings: View {
             }
             if let catalog = store.catalog {
                 let selected = choice.isEmpty ? catalog.selected : choice
+                Text("语音识别  ·  Whisper").font(.headline)
                 VStack(spacing: 8) {
                     ForEach(catalog.profiles) { item in
                         let picked = selected == item.id
@@ -37,7 +39,7 @@ struct ModelSettings: View {
                                 }
                                 Spacer()
                                 VStack(alignment: .trailing, spacing: 4) {
-                                    Text(item.id == catalog.current?.id ? "正在使用" :
+                                    Text(item.id == catalog.current?.id ? (options.usingQwen ? "标准模式" : "正在使用") :
                                          (item.installed ? "已安装" : "需下载 " + size(item.missing_bytes)))
                                     Text("合计 " + size(item.bytes)).foregroundStyle(.secondary)
                                 }.font(.callout)
@@ -53,12 +55,23 @@ struct ModelSettings: View {
                         .accessibilityAddTraits(picked ? .isSelected : [])
                     }
                 }.disabled(store.busy)
-                HStack {
-                    Text("共享翻译模型").foregroundStyle(.secondary)
-                    Spacer()
-                    Text(catalog.translation).fontWeight(.medium)
+                if options.qwenAvailable {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle("低延迟优先使用 Qwen3-ASR（本地试用）", isOn: $options.preferQwen)
+                            .disabled(store.busy)
+                        Text(options.usingQwen ? "本次实时识别将使用 Qwen3-ASR。" :
+                                "仅在实时、低延迟且指定原声语言时可用，其他情况使用上方的 Whisper。")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Text("总大小包含翻译模型。Live 和 Pot 共用已下载文件，各自保存选择。")
+                VStack(spacing: 8) {
+                    detail("音频输入", options.fileMode ? "本地媒体文件" : "ScreenCaptureKit · 仅采集所选应用")
+                    if !options.fileMode {
+                        detail("人声检测", "Silero VAD · 自动断句")
+                    }
+                    detail("翻译模型", options.source == options.target ? "同语种，仅转写" : catalog.translation)
+                }.padding(12).background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+                Text("各档容量均含同一个本地翻译模型。Live 和 Pot 共用文件，各自保存选择。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     .help(catalog.directory)
                 if let profile = catalog.profiles.first(where: { $0.id == selected }) {
@@ -90,6 +103,15 @@ struct ModelSettings: View {
         }
         .padding(24).frame(width: 480).tint(.indigo)
         .interactiveDismissDisabled(store.busy)
+    }
+
+    private func detail(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title).foregroundStyle(.secondary)
+            Spacer(minLength: 12)
+            Text(value).fontWeight(.medium).multilineTextAlignment(.trailing)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private var feedback: some View {

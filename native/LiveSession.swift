@@ -7,14 +7,16 @@ final class LiveSession: ObservableObject {
 
     struct Caption: Identifiable {
         let id = UUID()
-        let source: String
-        let target: String
+        var source: String
+        var target: String
         let startMS: Int
     }
 
     struct BatchMetric: Decodable {
         let index, cues, dropped: Int
         let wait_ms, total_ms, vad_ms, first_ms, other_ms: Double?
+        let onset_to_first_ms, cumulative_asr_ms, draft_mt_ms: Double?
+        let joined: Bool?
         let queue_ms, prep_ms, asr_setup_ms, asr_decode_ms, mt_ms, output_ms: Double
     }
 
@@ -46,6 +48,7 @@ final class LiveSession: ObservableObject {
     }
 
     private struct Record: Decodable {
+        let replace_previous: Bool?
         let source_text: String?
         let target_text: String
         let start_ms: Int
@@ -84,7 +87,8 @@ final class LiveSession: ObservableObject {
 
     func start(bundleID: String, source: String, target: String,
                bilingual: Bool, overlay: Bool, threshold: Int, context: Bool = true,
-               lowLatency: Bool = false) {
+               lowLatency: Bool = false, appearance: CaptionAppearance = .init(),
+               useQwen: Bool = false) {
         guard process == nil else { return }
         guard !bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             phase = .failed
@@ -98,7 +102,9 @@ final class LiveSession: ObservableObject {
         if bilingual { args.append("--bilingual") }
         if overlay { args.append("--overlay") }
         transcribing = source == target
-        launch(args)
+        var settings = appearance
+        settings.bilingual = bilingual && !transcribing
+        launch(args, appearance: overlay ? settings : nil, useQwen: useQwen)
     }
 
     func selectFile() { fileNotice = nil }
@@ -140,8 +146,18 @@ final class LiveSession: ObservableObject {
     }
 
     // Live capture and file generation share a single child and its cancellation path.
-    private func launch(_ args: [String]) {
-        let environment = liveEnvironment()
+    private func launch(_ args: [String], appearance: CaptionAppearance? = nil, useQwen: Bool = false) {
+        var environment = liveEnvironment()
+        if !useQwen {
+            environment.removeValue(forKey: "VOXORA_TRIAL_QWEN")
+            environment.removeValue(forKey: "VOXORA_TRIAL_SITE")
+        }
+        do {
+            try appearance?.configure(&environment)
+        } catch {
+            launchFailed("无法读取字幕外观，请恢复默认设置。")
+            return
+        }
         guard let executable = environment["VOXORA_LIVE"] else {
             launchFailed("缺少本地引擎路径，请重新构建 Voxora Live。")
             return
@@ -275,9 +291,15 @@ final class LiveSession: ObservableObject {
             }
             let record = try JSONDecoder().decode(Record.self, from: line)
             let source = record.source_text ?? ""
-            captions.append(Caption(source: source == record.target_text ? "" : source, target: record.target_text,
-                                    startMS: record.start_ms))
-            if captions.count > 50 { captions.removeFirst() }
+            let original = source == record.target_text ? "" : source
+            if record.replace_previous == true, captions.last?.startMS == record.start_ms {
+                let last = captions.count - 1
+                captions[last].source = original
+                captions[last].target = record.target_text
+            } else {
+                captions.append(Caption(source: original, target: record.target_text, startMS: record.start_ms))
+                if captions.count > 50 { captions.removeFirst() }
+            }
             message = transcribing ? "正在转写" : "正在翻译"
         } catch {
             message = "无法解析字幕，请检查 Voxora Live 版本"

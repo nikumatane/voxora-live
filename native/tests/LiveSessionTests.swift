@@ -38,6 +38,19 @@ struct LiveSessionTests {
                 error.write(Data("voxora-metrics: \(row)\n".utf8))
             }
         }
+        if args[1] == "test.revision" {
+            let env = ProcessInfo.processInfo.environment
+            precondition(env["VOXORA_OVERLAY_V2"] == "1")
+            precondition(CaptionAppearance.fromEnvironment(env).layout == .bubbles)
+            precondition(env["VOXORA_TRIAL_QWEN"] == nil)
+            let lines = """
+            {"start_ms":12,"target_text":"我想谈谈"}
+            {"start_ms":12,"target_text":"我想谈谈新计划","replace_previous":true}
+            {"start_ms":75,"target_text":"明天见","replace_previous":true}
+            """
+            FileHandle.standardOutput.write(Data((lines + "\n").utf8))
+            exit(0)
+        }
         if args[1] == "test.metrics-failure" {
             error.write(Data("model load failed\nvoxora-metrics: bad json\n".utf8))
             metric(1, event: "summary")
@@ -116,6 +129,15 @@ struct LiveSessionTests {
         session.clear()
         precondition(session.metrics.isEmpty && session.latencySummary == nil)
         precondition(session.captureMetric == nil && session.overlayMS == nil)
+
+        setenv("VOXORA_TRIAL_QWEN", "/test/qwen", 1)
+        var settings = CaptionAppearance()
+        settings.select(.bubbles)
+        session.start(bundleID: "test.revision", source: "en", target: "zh",
+                      bilingual: true, overlay: true, threshold: 45, appearance: settings)
+        await expect(.idle)
+        precondition(session.captions.map(\.target) == ["我想谈谈新计划", "明天见"])
+        unsetenv("VOXORA_TRIAL_QWEN")
 
         start("test.bilingual")
         precondition(session.phase == .starting)
