@@ -128,17 +128,22 @@ struct SubtitleLayout {
                               frame: NSRect(x: 0, y: height - railPadding, width: rowWidth, height: rowHeight)))
         }
 
-        let panelWidth = result.map { $0.frame.width }.max() ?? 0
+        // Keep the transparent window at the configured width. Only the
+        // capsules grow or shrink, except for the long-caption rescue above.
+        let panelWidth = result.reduce(width) { max($0, $1.frame.width) }
         let alignment = CGFloat(s.anchor % 3) / 2
+        func alignedX(_ width: CGFloat) -> CGFloat {
+            (edge + alignment * (screen.width - 2 * edge - width)).rounded()
+        }
+        let x = alignedX(panelWidth)
         for index in result.indices {
-            result[index].frame.origin.x = round((panelWidth - result[index].frame.width) * alignment)
+            result[index].frame.origin.x = alignedX(result[index].frame.width) - x
             result[index].frame.origin.y = height - result[index].frame.minY
         }
         rows = result
         let bottom = s.isList ? edge : 70
         let y = [edge, (screen.height - height) / 2, screen.height - height - bottom][s.anchor / 3]
-        let x = edge + alignment * (screen.width - 2 * edge - panelWidth)
-        frame = NSRect(x: x.rounded(), y: max(edge, y.rounded()), width: panelWidth, height: height)
+        frame = NSRect(x: x, y: max(edge, y.rounded()), width: panelWidth, height: height)
     }
 
     private static func styled(_ line: SubtitleLine, age: Int, settings s: CaptionAppearance,
@@ -300,9 +305,9 @@ final class SubtitlePanel {
         } ?? NSScreen.main
         guard let bounds = screen?.visibleFrame else { return false }
         let layout = SubtitleLayout(lines: lines, settings: settings, screen: bounds.size)
-        // Invalidate the new bounds so a growing caption gets its entire width.
-        panel.setFrame(NSRect(x: bounds.minX + layout.frame.minX, y: bounds.maxY - layout.frame.maxY,
-                              width: layout.frame.width, height: layout.frame.height), display: false)
+        let frame = NSRect(x: bounds.minX + layout.frame.minX, y: bounds.maxY - layout.frame.maxY,
+                           width: layout.frame.width, height: layout.frame.height)
+        if panel.frame != frame { panel.setFrame(frame, display: false) }
         canvas.content = layout
         panel.displayIfNeeded()
         panel.orderFrontRegardless()

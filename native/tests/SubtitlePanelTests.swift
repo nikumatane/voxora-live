@@ -109,13 +109,34 @@ struct SubtitlePanelTests {
         let screen = NSSize(width: 1360, height: 840)
         var settings = CaptionAppearance()
         settings.bilingual = false
-        let short = SubtitleLayout(lines: [line(1, .draft, "先定")], settings: settings, screen: screen)
-        let long = SubtitleLayout(lines: [line(1)], settings: settings, screen: screen)
-        precondition(short.frame.width < long.frame.width)
+        settings.fontSize = 24
+        settings.widthPercent = 66
+        settings.opacity = 0.78
+        settings.textRGB = 0xdac3ff
+        for anchor in 0...8 {
+            settings.anchor = anchor
+            let entries = [
+                line(1, .draft, "找一档"),
+                line(1, .final, "找一档你能看的英文电视节目，然后在一年里看两遍。"),
+                line(2, .final, "观看全部10集，然后再试着全部重新观看一遍，就这样。"),
+                line(3, .final, "我会在早餐前读一页，并把我想记住的每一个新单词都记下来，这样在和朋友们交谈时就能使用它们。"),
+            ]
+            let layouts = entries.map { SubtitleLayout(lines: [$0], settings: settings, screen: screen) }
+            precondition(layouts[0].frame == layouts[1].frame)
+            precondition(layouts.last!.frame.height > layouts[0].frame.height)
+            precondition(layouts.allSatisfy {
+                $0.frame.width == floor(screen.width * 0.66) && $0.frame.minX == layouts[0].frame.minX
+            })
+            checkTransitions(layouts, column: anchor % 3)
+        }
+    }
 
+    @MainActor
+    static func checkTransitions(_ layouts: [SubtitleLayout], column: Int) {
         let canvas = SubtitleCanvas()
-        for (previous, next) in [(short, long), (long, short)] {
-            // Reuse pixels from the previous frame inside the new backing size.
+        var previous = layouts.last!
+        var widths: [Int] = []
+        for next in layouts {
             let size = next.frame.size
             let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2),
                                          pixelsHigh: Int(size.height * 2), bitsPerSample: 8, samplesPerPixel: 4,
@@ -138,7 +159,7 @@ struct SubtitlePanelTests {
 
             cg.clear(bounds)
             for layout in [previous, next] {
-                canvas.setFrameSize(layout.frame.size)
+                if canvas.frame.size != layout.frame.size { canvas.setFrameSize(layout.frame.size) }
                 canvas.content = layout
                 cg.saveGState()
                 cg.clip(to: canvas.bounds)
@@ -146,7 +167,20 @@ struct SubtitlePanelTests {
                 cg.restoreGState()
             }
             precondition(pixels() == expected, "Repaint must match a fresh caption at the new size")
+            // The capsule still follows the text and its anchor inside the fixed canvas.
+            let columns = 0..<image.pixelsWide
+            func visible(_ x: Int) -> Bool {
+                image.colorAt(x: x, y: image.pixelsHigh / 2)!.alphaComponent > 0.25
+            }
+            let left = columns.first(where: visible)!
+            let right = columns.last(where: visible)!
+            widths.append(right - left + 1)
+            let margins = [left, abs(left - (image.pixelsWide - right - 1)), image.pixelsWide - right - 1]
+            precondition(margins[column] <= 2)
+            precondition(image.colorAt(x: right - 3, y: 3)!.alphaComponent == 0, "Right corner must remain rounded")
+            previous = next
         }
+        precondition(widths[0] < widths[1])
     }
 
     @MainActor
