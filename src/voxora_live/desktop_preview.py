@@ -9,6 +9,7 @@ from time import monotonic_ns
 from voxora_core import Pipeline, models
 from voxora_core.vad import SileroVAD
 
+from .overlay import Overlay
 from .progressive import progressive
 from .speech import phrases
 from .stream import latest
@@ -47,6 +48,10 @@ def build_session(args, directory: Path):
 def render(session, stream, threshold, *, monitor, bilingual, overlay):
     started = monotonic_ns()
     dynamic = overlay is not None
+    panel = Overlay(overlay) if dynamic else None
+    # Old desktop builds only append records and cannot replace a sentence.
+    english = session.source == "en"
+    reconnect = bool(english and session.context and panel and panel.structured)
     events = phrases(
         stream,
         threshold,
@@ -56,6 +61,7 @@ def render(session, stream, threshold, *, monitor, bilingual, overlay):
         overlap_ms=0,
         preview="guard",
         adaptive=True,
+        conversational=english,
         draft=dynamic,
         dynamic=dynamic,
     )
@@ -66,48 +72,47 @@ def render(session, stream, threshold, *, monitor, bilingual, overlay):
         on_drop=monitor.drop if monitor else None,
         speculative=lambda item: item.reason in ("probe", "preview", "draft"),
     )
-    overlay_index = 0
+    previous_id = draft_id = 0
     final = ""
 
-    def show(text):
-        nonlocal overlay_index
-        if text:
-            overlay_index += 1
-        overlay.write((text + "\n").encode())
-        overlay.flush()
-
     def publish(index, state, text):
-        nonlocal final
-        # Swift history appends each JSON row. Only its floating overlay
-        # supports in-place replacement by a draft, a partial or a clear.
+        nonlocal final, draft_id
         if state == "final":
             final = text
-        elif overlay:
-            show(("≈ " if state == "draft" else "") + " ".join(text.splitlines()))
+        elif panel:
+            if state == "clear":
+                panel.show(draft_id, "", phase="cancel")
+                return
+            draft_id = previous_id if state == "revision" else index
+            phase = "draft" if panel.structured or state == "draft" else "final"
+            panel.show(draft_id, text, phase=phase)
 
-    for row in progressive(session, events, publish, dynamic=dynamic, details=True):
+    for row in progressive(
+        session, events, publish, dynamic=dynamic, details=True, reconnect=reconnect
+    ):
         item = row["item"]
         timing = item.timing
         if final:
             start = monotonic_ns()
             record = {
-                "start_ms": item.offset_ms,
+                "start_ms": row["start_ms"],
                 "end_ms": item.voice_end_ms,
                 "target_text": final,
             }
+            if row["joined"]:
+                record["replace_previous"] = True
+            else:
+                previous_id = row["index"]
             source = row["source_text"]
             if bilingual:
                 record["source_text"] = source
             print(json.dumps(record, ensure_ascii=False), flush=True)
             if timing:
                 timing.first_ns = monotonic_ns()
-            if overlay:
-                line = " ".join(final.splitlines())
-                if bilingual and source and source != final:
-                    line = " ".join(source.splitlines()) + "\u2028" + line
+            if panel:
                 if timing:
                     timing.overlay_write_ns = monotonic_ns()
-                show(line)
+                panel.show(previous_id, final, source if bilingual else "")
             if timing:
                 timing.output_ms += (monotonic_ns() - start) / 1e6
         if timing:
@@ -118,9 +123,21 @@ def render(session, stream, threshold, *, monitor, bilingual, overlay):
                     row["index"],
                     int(bool(final)),
                     monitor.dropped,
-                    overlay_index if overlay and final else None,
+                    panel.index if panel and final else None,
                 ),
                 draft_mt_ms=row["draft_mt_ms"],
+                joined=row["joined"],
+                voice_start_ms=row["onset_ms"],
+                # Monotonic publish time relative to the last voiced frame,
+                # plus the span in the input sample clock. No text in metrics.
+                onset_to_first_ms=(
+                    row["first_s"] * 1000
+                    - timing.voice_ns / 1e6
+                    + item.voice_end_ms
+                    - item.voice_start_ms
+                    if final and panel
+                    else None
+                ),
                 cumulative_asr_ms=row["asr_ms"],
             )
         final = ""

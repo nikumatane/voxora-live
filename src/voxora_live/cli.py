@@ -9,6 +9,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from time import monotonic_ns
 
+from .overlay import Overlay
 from .speech import DEFAULT_OVERLAP_MS, split, transcribe
 from .stream import latest
 from .timing import Monitor, emit
@@ -34,7 +35,7 @@ def helper(*args, timed=False):
 
 
 def render(pipeline, phrases, *, bilingual, overlay=None, monitor=None):
-    overlay_index = 0
+    panel = Overlay(overlay) if overlay else None
     for index, (item, shared, cues) in enumerate(transcribe(pipeline, phrases), 1):
         timing = item.timing if monitor else None
         count = 0
@@ -52,7 +53,17 @@ def render(pipeline, phrases, *, bilingual, overlay=None, monitor=None):
             print(json.dumps(data, ensure_ascii=False), flush=True)
             if timing and count == 1:
                 timing.first_ns = monotonic_ns()
-            if overlay:
+            if panel and panel.per_cue:
+                # List layouts retain every cue. Single-line panels must
+                # group a batch so later cues don't immediately erase it.
+                if timing:
+                    timing.overlay_write_ns = monotonic_ns()
+                panel.show(
+                    panel.index + 1,
+                    cue.target_text,
+                    cue.source_text if bilingual else "",
+                )
+            elif panel:
                 target = " ".join(cue.target_text.splitlines())
                 targets.append(target)
                 if bilingual and cue.source_text:
@@ -63,15 +74,9 @@ def render(pipeline, phrases, *, bilingual, overlay=None, monitor=None):
                 timing.output_ms += (monotonic_ns() - start) / 1e6
         if targets:
             start = monotonic_ns() if timing else 0
-            overlay_index += 1
-            # AppKit wraps at U+2028, while readLine() reserves LF for the next batch.
-            text = "  ".join(targets)
-            if sources:
-                text = "  ".join(sources) + "\u2028" + text
             if timing:
                 timing.overlay_write_ns = monotonic_ns()
-            overlay.write((text + "\n").encode())
-            overlay.flush()
+            panel.show(index, "  ".join(targets), "  ".join(sources))
             if timing:
                 timing.output_ms += (monotonic_ns() - start) / 1e6
         if timing:
@@ -82,7 +87,7 @@ def render(pipeline, phrases, *, bilingual, overlay=None, monitor=None):
                     index,
                     count,
                     monitor.dropped,
-                    overlay_index if targets else None,
+                    panel.index if panel and count else None,
                 )
             )
 

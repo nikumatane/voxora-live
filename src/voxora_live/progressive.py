@@ -5,6 +5,7 @@ from time import monotonic, monotonic_ns
 
 from voxora_core import Pipeline
 
+from .continuation import extend, unfinished
 from .speech import Phrase
 from .stream import speech_level
 
@@ -19,14 +20,18 @@ def progressive(
     dynamic: bool = False,
     confirmed: bool = False,
     details: bool = False,
+    reconnect: bool = False,
 ):
     """Publish cumulative window text and yield one timing record per final window.
 
     `draft` is speculative. `partial` streams an already accepted recognition.
+    A `revision` updates the preceding sentence during a joined decode.
     A window ends in `final` or `clear`. Only final text belongs in a transcript.
     With `details`, the caller also receives the final Phrase (including PCM)
     and recognized source. Never serialize those fields into timing logs.
     """
+    carry = None
+    previous_length = 0
     active_offset = None
     previous_end = 0
     index = 1
@@ -42,6 +47,7 @@ def progressive(
             if first is not None:
                 publish(index, "clear", "")
                 index += 1
+            carry = None
             proposal = probe = first = last_emit = None
             prefix = ""
             asr_ms = draft_mt_ms = 0.0
@@ -51,7 +57,9 @@ def progressive(
         timing = item.timing
         if timing:
             timing.start_ns = monotonic_ns()
-        key = (item.offset_ms, item.voice_end_ms)
+        offset, pcm = extend(carry, item)
+        joined = offset != item.offset_ms
+        key = (offset, item.voice_end_ms)
         reuse = (
             item.reason == "pause"
             and proposal is not None
@@ -63,8 +71,8 @@ def progressive(
         else:
             begin = clock()
             recognition = session.recognize_live(
-                speech_level(item.pcm),
-                item.offset_ms,
+                speech_level(pcm),
+                offset,
                 overlap_ms=max(0, previous_end - item.offset_ms),
                 **({"timing": timing.inference} if timing else {}),
             )
@@ -101,14 +109,35 @@ def progressive(
                     )
                 else:
                     prefix = stable_prefix(probe[1], text)
+                if joined and len(prefix) < previous_length:
+                    # Word order can change after the object arrives. Allow
+                    # the full tentative wording only if both observations
+                    # agree on a substantial lead in both languages.
+                    agreed = stable_prefix(probe[1], text)
+                    if (
+                        len(agreed) >= 4
+                        and stable_prefix(probe[2], source)
+                        and len(text) * 3 >= previous_length * 2
+                    ):
+                        prefix = text
+                    else:
+                        prefix = ""
                 if prefix:
-                    publish(index, "draft", prefix)
+                    publish(index, "revision" if joined else "draft", prefix)
                     first = last_emit = clock()
             probe = item.offset_ms, text, source, item.reason
             continue
         completed = []
 
-        def update(text, index=index, draft=draft, completed=completed, prefix=prefix):
+        def update(
+            text,
+            index=index,
+            draft=draft,
+            completed=completed,
+            prefix=prefix,
+            joined=joined,
+            previous_length=previous_length,
+        ):
             nonlocal first, last_emit
             now = clock()
             if last_emit is not None and now - last_emit < 0.080:
@@ -116,9 +145,14 @@ def progressive(
             if not completed and sum(c.isalnum() for c in text) < 2:
                 return
             current = " ".join([*completed, text])
+            # Re-decoding a longer thought streams the translation from its
+            # first word. Don't replace a complete subtitle with a tiny prefix.
+            if joined and len(current) < max(previous_length, len(prefix)):
+                return
             if prefix.startswith(current):
                 return
-            publish(index, "draft" if draft else "partial", current)
+            state = "draft" if draft else "partial"
+            publish(index, "revision" if joined else state, current)
             last_emit = clock()
             if first is None:
                 first = last_emit
@@ -144,6 +178,17 @@ def progressive(
         elif first is not None:
             publish(index, "clear", "")
         done = clock()
+        carry = None
+        if (
+            reconnect
+            and completed
+            and not joined
+            and recognition.language == "en"
+            and len(recognition.fragments) == 1
+            and unfinished(recognition.fragments[0][2])
+        ):
+            carry = item
+            previous_length = len(completed[0])
         row = {
             "index": index,
             "reason": item.reason,
@@ -161,6 +206,8 @@ def progressive(
         }
         if details:
             row["item"] = item
+            row["joined"] = joined
+            row["start_ms"] = offset
             row["source_text"] = " ".join(s[2] for s in recognition.fragments)
         yield row
         first = last_emit = None
