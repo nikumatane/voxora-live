@@ -21,6 +21,7 @@ class DraftTiming:
     shown_ns: int | None
     asr_ms: float
     mt_ms: float
+    extended_ns: int | None = None
 
 
 @dataclass(slots=True)

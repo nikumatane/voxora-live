@@ -37,6 +37,16 @@ def draft_source(recognition: LiveRecognition) -> str:
     return text
 
 
+def extension_source(prefix: str, expanded: str) -> str:
+    """Append only a confirmed second clause, never a rewritten hypothesis."""
+    if not expanded.casefold().startswith(prefix.casefold() + " "):
+        return ""
+    left, _, right = prefix.partition(" and ")
+    if not right or len(expanded.split()) - len(prefix.split()) < 3:
+        return ""
+    return expanded[len(left) + 1 :]
+
+
 class Overlay:
     def __init__(self, pipe):
         self.pipe = pipe

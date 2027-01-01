@@ -176,12 +176,17 @@ def phrases(
             # Let an uninterrupted speaker finish after the old hard cut.
             # Only extend a window with a provisional display, never an
             # overlapping continuation which needs word-level deduplication.
+            extend = False
             if long_preview and not continuation and speaking:
                 if voiced == PREVIEW_STEPS:
                     prefix = extended = True
                 elif voiced == 112:
                     # Give a withheld prefix one more chance on long speech.
                     prefix = True
+                elif voiced == 128 and not guarded:
+                    # Only uninterrupted speech gets an optional extension.
+                    # The consumer skips it unless the first draft can grow.
+                    extend = True
             probe = agreement and draft and speaking and voiced == 28
             if confirmed:
                 # Earlier, stricter trials. Count only speech, not pre-roll or gaps.
@@ -209,6 +214,7 @@ def phrases(
             if (
                 early
                 or prefix
+                or extend
                 or probe
                 or (
                     voiced >= 3
@@ -219,12 +225,13 @@ def phrases(
                 )
             ):
                 trial = tail + b"".join(frames)
+                reason = "probe" if probe else "draft" if prefix else "preview"
                 yield Phrase(
                     (position - len(trial)) // BYTES_PER_MS,
                     trial,
                     position // BYTES_PER_MS,
                     last_voice,
-                    "probe" if probe else "draft" if prefix else "preview",
+                    "extend" if extend else reason,
                     voice_start_ms=onset,
                 )
             continue

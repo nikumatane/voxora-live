@@ -1,4 +1,4 @@
-"""Standard Whisper gets at most one preview. No audio device or models."""
+"""Standard Whisper previews and a bounded extension. No audio device or models."""
 
 import io
 import json
@@ -36,7 +36,8 @@ class LongSpeech(TestCase):
         self.assertEqual([e.reason for e in windows(2400, enabled=False)], ["pause"])
         old = windows(6400, enabled=False)
         self.assertEqual([e.reason for e in old], ["len", "pause"])
-        first, retry, final, tail = windows(9000)
+        first, retry, extra, final, tail = windows(9000)
+        self.assertEqual((extra.reason, extra.ready_ms), ("extend", 4096))
         self.assertEqual(retry.reason, "draft")
         self.assertEqual(
             [p.reason for p in (first, final, tail)], ["draft", "len", "pause"]
@@ -46,7 +47,7 @@ class LongSpeech(TestCase):
         self.assertEqual(final.pcm[-960 * 32 :], tail.pcm[: 960 * 32])
 
     def test_single_reading_is_provisional_until_the_natural_pause(self):
-        prefix, retry, final = windows(6400)
+        prefix, retry, extra, final = windows(6400)
         self.assertEqual((prefix.reason, final.reason), ("draft", "pause"))
         self.assertEqual(prefix.offset_ms, final.offset_ms)
         self.assertEqual(final.voice_end_ms, 6400)
@@ -67,7 +68,7 @@ class LongSpeech(TestCase):
         ):
             render(
                 session,
-                [prefix, retry, final],
+                [prefix, retry, extra, final],
                 bilingual=True,
                 overlay=panel,
                 monitor=Monitor(),
@@ -90,8 +91,64 @@ class LongSpeech(TestCase):
         self.assertTrue(session.transcribe_pcm.call_args.kwargs["smart"])
         self.assertEqual(session.transcribe_pcm.call_args.kwargs["overlap_ms"], 0)
 
+    def test_extend_a_confirmed_clause_without_rewriting_or_committing_the_draft(self):
+        prefix = "We visit the park and play"
+        for second, accepted in [
+            (prefix + " football with our friends.", True),
+            ("We leave the park and play football with our friends.", False),
+            (prefix + " with the", False),
+            (prefix + " with ten", False),
+            (prefix + " chess", False),
+        ]:
+            with (
+                self.subTest(second=second),
+                patch.dict(
+                    os.environ, VOXORA_OVERLAY_V2="1", VOXORA_CAPTION_APPEARANCE="{}"
+                ),
+                redirect_stdout(io.StringIO()) as transcript,
+                redirect_stderr(io.StringIO()) as stats,
+            ):
+                panel = io.BytesIO()
+                session = Mock(target="zh", context=False)
+                session.recognize_live.side_effect = [
+                    LiveRecognition("en", ((0, 2000, prefix),)),
+                    LiveRecognition("en", ((0, 4000, second),)),
+                ]
+                session.translate_text.side_effect = [
+                    "我们去公园，玩耍",
+                    "和朋友们踢足球，所以",
+                ]
+                session.transcribe_pcm.return_value = [
+                    Cue(0, 6400, "Actual source", "最终译文")
+                ]
+                render(
+                    session,
+                    windows(6400),
+                    bilingual=True,
+                    overlay=panel,
+                    monitor=Monitor(),
+                )
+                events = list(map(json.loads, panel.getvalue().splitlines()))
+                self.assertEqual(events[0]["source"], "We visit the park")
+                self.assertEqual(events[0]["target"], "我们去公园")
+                self.assertEqual(len(events), 3 if accepted else 2)
+                if accepted:
+                    self.assertEqual(events[1]["id"], events[0]["id"])
+                    self.assertEqual(events[1]["target"], "我们去公园，和朋友们踢足球")
+                    session.translate_text.assert_called_with(
+                        "and play football with our friends"
+                    )
+                self.assertEqual(session.translate_text.call_count, 1 + int(accepted))
+                self.assertEqual(
+                    json.loads(transcript.getvalue())["target_text"], "最终译文"
+                )
+                record = json.loads(stats.getvalue().removeprefix("voxora-metrics: "))
+                self.assertEqual(record["draft_updates"], 1 + int(accepted))
+                self.assertGreaterEqual(record["longest_draft_gap_ms"], 0)
+                self.assertNotIn("公园", stats.getvalue())
+
     def test_cancel_preview_on_silent_final_dropped_final_or_eof(self):
-        preview, _, final = windows(6400)
+        preview, _, _, final = windows(6400)
         next_turn = Phrase(8000, bytes(32000), 9000, 9000, "pause")
         for sequence in ([preview], [preview, final], [preview, next_turn]):
             with (

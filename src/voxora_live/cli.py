@@ -6,11 +6,12 @@ import os
 import subprocess
 import sys
 from contextlib import ExitStack, contextmanager
+from itertools import pairwise
 from pathlib import Path
 from time import monotonic_ns
 
 from .continuation import CaptionRevision
-from .overlay import Overlay, draft_source, leading_clause
+from .overlay import Overlay, draft_source, extension_source, leading_clause
 from .signal_status import SignalStatus
 from .speech import DEFAULT_OVERLAP_MS, Phrase, split, transcribe
 from .stream import latest, speech_level
@@ -40,6 +41,7 @@ def _preview_windows(pipeline, phrases, panel, bilingual, revision):
     """Keep one tentative reading out of cue history and the overlap clock."""
     index = draft_id = 1
     pending = None
+    extension = None
     for item in phrases:
         if pending and item.offset_ms != pending.offset_ms:
             # The live queue dropped the matching final under load.
@@ -49,14 +51,40 @@ def _preview_windows(pipeline, phrases, panel, bilingual, revision):
         if isinstance(item, Phrase) and item.reason == "preview":
             yield item
             continue
-        if isinstance(item, Phrase) and item.reason == "draft":
-            if pending and pending.shown_ns:
+        if isinstance(item, Phrase) and item.reason in ("draft", "extend"):
+            if item.reason == "extend":
+                if not extension or not pending or not pending.shown_ns:
+                    continue
+            elif pending and pending.shown_ns:
                 continue
             start = monotonic_ns()
             recognition = pipeline.recognize_live(
                 speech_level(item.pcm), item.offset_ms, draft=True
             )
             decoded = monotonic_ns()
+            if item.reason == "extend":
+                prefix, first = extension
+                extension = None
+                pending.asr_ms += (decoded - start) / 1e6
+                source = draft_source(recognition)
+                suffix = (
+                    extension_source(prefix, source)
+                    if recognition.language == "en"
+                    else ""
+                )
+                if suffix:
+                    extra = leading_clause(pipeline.translate_text(suffix))
+                    pending.mt_ms += (monotonic_ns() - decoded) / 1e6
+                    if not extra:
+                        continue
+                    panel.show(
+                        draft_id,
+                        f"{first}，{extra}",
+                        source if bilingual else "",
+                        phase="draft",
+                    )
+                    pending.extended_ns = monotonic_ns()
+                continue
             # Keep the same temporary ID until we know if the previous
             # caption should be replaced. A separate final clears it too.
             draft_id = index
@@ -70,11 +98,27 @@ def _preview_windows(pipeline, phrases, panel, bilingual, revision):
                     )
                     if combined:
                         source = combined[2]
+            extension = None
             target = source
             if source and recognition.language != pipeline.target:
                 target = pipeline.translate_text(source)
                 if not combined:
-                    target = leading_clause(target)
+                    first = leading_clause(target)
+                    # A coordinated action cut short by the first decode can
+                    # grow in place. Only append after both languages have a
+                    # boundary. Never extend a cross-window correction.
+                    left, conjunction, _ = source.partition(" and ")
+                    if (
+                        recognition.language == "en"
+                        and pipeline.target == "zh"
+                        and pending is None
+                        and conjunction
+                        and len(left.split()) >= 4
+                        and target.startswith(first + "，")
+                    ):
+                        extension = (source, first)
+                        source = left
+                    target = first
             done = monotonic_ns()
             shown = None
             if target:
@@ -183,10 +227,20 @@ def render(
                 # List layouts send each cue immediately. overlay_write_ns
                 # points to the last one, so use the first cue's timestamp.
                 first = timing.first_ns if panel.per_cue else timing.overlay_write_ns
+                updates = []
                 if draft and draft.shown_ns:
                     first = draft.shown_ns
+                    updates.append(first)
+                    if draft.extended_ns:
+                        updates.append(draft.extended_ns)
+                updates.append(timing.overlay_write_ns)
                 record.update(
                     joined=joined,
+                    draft_updates=len(updates) - 1,
+                    longest_draft_gap_ms=max(
+                        ((end - start) / 1e6 for start, end in pairwise(updates)),
+                        default=None,
+                    ),
                     voice_start_ms=item.voice_start_ms,
                     onset_to_first_ms=(first - timing.voice_ns) / 1e6
                     + item.voice_end_ms
@@ -431,7 +485,9 @@ def main(argv=None):
                         phrases,
                         on_drop=monitor.drop if monitor else None,
                         on_idle=status.tick if status else None,
-                        speculative=(lambda item: item.reason in ("draft", "preview"))
+                        speculative=(
+                            lambda item: item.reason in ("draft", "preview", "extend")
+                        )
                         if long_preview
                         else None,
                     ),
