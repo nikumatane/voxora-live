@@ -142,8 +142,10 @@ struct SubtitleLayout {
         }
         rows = result
         let bottom = s.isList ? edge : 70
-        let y = [edge, (screen.height - height) / 2, screen.height - height - bottom][s.anchor / 3]
-        frame = NSRect(x: x, y: max(edge, y.rounded()), width: panelWidth, height: height)
+        let anchorY = [edge, (screen.height - height) / 2, screen.height - height - bottom][s.anchor / 3]
+        let offset = (screen.height * s.verticalOffset / 100).rounded()
+        let y = max(0, min(screen.height - height, max(edge, anchorY.rounded()) - offset))
+        frame = NSRect(x: x, y: y, width: panelWidth, height: height)
     }
 
     private static func styled(_ line: SubtitleLine, age: Int, settings s: CaptionAppearance,

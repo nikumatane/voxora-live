@@ -78,6 +78,16 @@ struct SubtitlePanelTests {
                 precondition(abs(x - [32, screen.width / 2, screen.width - 32][anchor % 3]) <= 0.5)
                 let bottom: CGFloat = value.isList ? 32 : 70
                 precondition(abs(y - [32, screen.height / 2, screen.height - bottom][anchor / 3]) <= 0.5)
+                for offset in [-25.0, -5, 10, 25] {
+                    value.verticalOffset = offset
+                    let moved = layout(lines)
+                    precondition(moved.minX == box.minX && moved.size == box.size)
+                    precondition(NSRect(origin: .zero, size: screen).contains(moved))
+                    let expected = box.minY - screen.height * offset / 100
+                    precondition(moved.minY == min(screen.height - box.height, max(0, expected)))
+                }
+                value.verticalOffset = 0
+                precondition(layout(lines) == box)
             }
         }
     }

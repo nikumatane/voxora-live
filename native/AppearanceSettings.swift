@@ -37,7 +37,7 @@ struct AppearanceSettings: View {
     }
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             HStack(spacing: 9) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 36, height: 36)
                 Text("字幕外观").font(.system(size: 19, weight: .semibold))
@@ -68,7 +68,9 @@ struct AppearanceSettings: View {
                 }
                 .padding(.leading, 10)
             }
-            VStack(spacing: 11) {
+            VStack(spacing: 10) {
+                slider("垂直微调", $draft.verticalOffset, CaptionAppearance.verticalOffsetRange, "%")
+                    .help("按屏幕可用高度调整。正值上移，负值下移，0 回到所选位置。")
                 slider("字号", $draft.fontSize, 16...40, " pt")
                 slider("最大宽度", $draft.widthPercent, 20...95, "%")
                 slider("不透明度", Binding(get: { draft.opacity * 100 },
@@ -158,7 +160,8 @@ struct AppearanceSettings: View {
             label(title)
             Slider(value: Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0.rounded() }),
                    in: range) { Text(title) }.labelsHidden()
-            Text("\(Int(value.wrappedValue.rounded()))\(unit)")
+            let sign = range.lowerBound < 0 && value.wrappedValue > 0 ? "+" : ""
+            Text("\(sign)\(Int(value.wrappedValue.rounded()))\(unit)")
                 .monospacedDigit().foregroundStyle(.secondary)
                 .frame(width: 45, alignment: .trailing)
         }
