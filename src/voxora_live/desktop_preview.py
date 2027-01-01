@@ -53,7 +53,7 @@ def build_session(args, directory: Path):
     )
 
 
-def render(session, stream, threshold, *, monitor, bilingual, overlay):
+def render(session, stream, threshold, *, monitor, bilingual, overlay, status=None):
     started = monotonic_ns()
     dynamic = overlay is not None
     panel = Overlay(overlay) if dynamic else None
@@ -78,6 +78,7 @@ def render(session, stream, threshold, *, monitor, bilingual, overlay):
     events = latest(
         events,
         on_drop=monitor.drop if monitor else None,
+        on_idle=status.tick if status else None,
         speculative=lambda item: item.reason in ("probe", "preview", "draft"),
     )
     previous_id = draft_id = 0
@@ -101,6 +102,9 @@ def render(session, stream, threshold, *, monitor, bilingual, overlay):
         item = row["item"]
         timing = item.timing
         if final:
+            if status:
+                status.caption()
+                status = None
             start = monotonic_ns()
             record = {
                 "start_ms": row["start_ms"],

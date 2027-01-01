@@ -10,6 +10,7 @@ from pathlib import Path
 from time import monotonic_ns
 
 from .overlay import Overlay, draft_source, leading_clause
+from .signal_status import SignalStatus
 from .speech import DEFAULT_OVERLAP_MS, Phrase, split, transcribe
 from .stream import latest, speech_level
 from .timing import DraftTiming, Monitor, emit
@@ -89,7 +90,7 @@ def _preview_windows(pipeline, phrases, panel, bilingual):
         panel.show(index, "", phase="cancel")
 
 
-def render(pipeline, phrases, *, bilingual, overlay=None, monitor=None):
+def render(pipeline, phrases, *, bilingual, overlay=None, monitor=None, status=None):
     panel = Overlay(overlay) if overlay else None
     if panel and panel.structured and not panel.per_cue:
         phrases = _preview_windows(pipeline, phrases, panel, bilingual)
@@ -98,6 +99,9 @@ def render(pipeline, phrases, *, bilingual, overlay=None, monitor=None):
         count = 0
         sources, targets = [], []
         for cue in cues:
+            if status:
+                status.caption()
+                status = None
             start = monotonic_ns() if timing else 0
             count += 1
             data = {
@@ -351,6 +355,11 @@ def main(argv=None):
                 )
                 stream = capture.stdout
             overlay = panel.stdin if panel else None
+            status = (
+                SignalStatus(stream, args.threshold) if timed and args.app else None
+            )
+            if status:
+                stream = status
             if trial:
                 desktop_preview.render(
                     pipeline,
@@ -359,6 +368,7 @@ def main(argv=None):
                     monitor=monitor,
                     bilingual=args.bilingual,
                     overlay=overlay,
+                    status=status,
                 )
             else:
                 start = monotonic_ns()
@@ -389,6 +399,7 @@ def main(argv=None):
                     else latest(
                         phrases,
                         on_drop=monitor.drop if monitor else None,
+                        on_idle=status.tick if status else None,
                         speculative=(lambda item: item.reason in ("draft", "preview"))
                         if long_preview
                         else None,
@@ -396,6 +407,7 @@ def main(argv=None):
                     monitor=monitor,
                     bilingual=args.bilingual,
                     overlay=overlay,
+                    status=status,
                 )
             if not args.stdin and capture.wait() != 0:
                 raise RuntimeError("macOS audio capture stopped")

@@ -27,8 +27,9 @@ final class LiveSession: ObservableObject {
 
     private enum Metric: Decodable {
         case batch(BatchMetric), capture(CaptureMetric), overlay(Double), ignored
+        case signal(String)
 
-        private enum Key: String, CodingKey { case event, received_ns, submitted_ns }
+        private enum Key: String, CodingKey { case event, state, received_ns, submitted_ns }
 
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Key.self)
@@ -37,6 +38,8 @@ final class LiveSession: ObservableObject {
                 self = .batch(try BatchMetric(from: decoder))
             case "capture":
                 self = .capture(try CaptureMetric(from: decoder))
+            case "signal":
+                self = .signal(try fields.decode(String.self, forKey: .state))
             case "overlay":
                 let start = try fields.decode(UInt64.self, forKey: .received_ns)
                 let end = try fields.decode(UInt64.self, forKey: .submitted_ns)
@@ -265,6 +268,17 @@ final class LiveSession: ObservableObject {
                     captureMetric = latest
                 case .overlay(let elapsed):
                     overlayMS = elapsed
+                case .signal(let state):
+                    // Never supersede capture permissions, errors or a real caption.
+                    guard phase == .running, captions.isEmpty else { return }
+                    switch state {
+                    case "no_pcm": message = "尚未收到音频数据，请确认所选应用正在播放"
+                    case "silent": message = "所选应用传入的是静音，请检查播放状态和音源"
+                    case "quiet": message = "输入音量低于识别门限，请检查所选应用的声音"
+                    case "audio": message = "已收到声音，暂未生成字幕"
+                    case "listening": message = "正在监听所选应用"
+                    default: break
+                    }
                 case .ignored:
                     break
                 }

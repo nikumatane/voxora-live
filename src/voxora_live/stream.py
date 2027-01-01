@@ -67,8 +67,9 @@ def latest[T: tuple](
     *,
     on_drop: Callable[[], None] | None = None,
     speculative: Callable[[T], bool] | None = None,
+    on_idle: Callable[[], bool] | None = None,
 ) -> Iterator[T]:
-    """Drain a live source in parallel and keep at most two pending phrases."""
+    """Keep at most two pending phrases. Return False from on_idle to stop polling."""
     queue = deque()
     ready = Condition()
 
@@ -104,8 +105,16 @@ def latest[T: tuple](
     Thread(target=collect, daemon=True).start()
     while True:
         with ready:
-            ready.wait_for(lambda: queue)
-            item = queue.popleft()
+            available = ready.wait_for(
+                lambda: bool(queue), timeout=1 if on_idle else None
+            )
+            if available:
+                item = queue.popleft()
+        if not available:
+            # Keep the capture thread free to append even while reporting status.
+            if on_idle and not on_idle():
+                on_idle = None
+            continue
         if item is None:
             break
         if isinstance(item, Exception):

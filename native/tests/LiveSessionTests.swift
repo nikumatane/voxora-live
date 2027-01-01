@@ -43,6 +43,17 @@ struct LiveSessionTests {
                 error.write(Data("voxora-metrics: \(row)\n".utf8))
             }
         }
+        if args[1].hasPrefix("test.signal-") {
+            signal(SIGINT, SIG_DFL)
+            error.write(Data("voxora-mac: capture ready\n".utf8))
+            for state in ["quiet", String(args[1].dropFirst("test.signal-".count)), "unknown"] {
+                let event = #"{"event":"signal","state":"\#(state)"}"#
+                error.write(Data("voxora-metrics: \(event)\n".utf8))
+            }
+            nativeMetrics()
+            sleep(10)
+            return
+        }
         if args[1] == "test.revision" {
             let env = ProcessInfo.processInfo.environment
             precondition(env["VOXORA_OVERLAY_V2"] == "1")
@@ -134,6 +145,24 @@ struct LiveSessionTests {
         session.clear()
         precondition(session.metrics.isEmpty && session.latencySummary == nil)
         precondition(session.captureMetric == nil && session.overlayMS == nil)
+
+        for (state, hint) in [
+            ("no_pcm", "尚未收到音频数据"), ("silent", "静音"),
+            ("quiet", "低于识别门限"), ("audio", "已收到声音"),
+            ("listening", "正在监听所选应用"),
+        ] {
+            start("test.signal-" + state)
+            await expect(.running)
+            // A later metric on the same pipe means the status events have drained.
+            for _ in 0..<500 {
+                if session.captureMetric != nil { break }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            precondition(session.captureMetric != nil && session.message.contains(hint))
+            precondition(session.captions.isEmpty && session.metrics.isEmpty)
+            session.stop()
+            await expect(.idle)
+        }
 
         setenv("VOXORA_TRIAL_QWEN", "/test/qwen", 1)
         var settings = CaptionAppearance()
