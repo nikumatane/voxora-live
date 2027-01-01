@@ -5,6 +5,8 @@ from collections.abc import Callable, Iterator
 from time import monotonic_ns
 from typing import BinaryIO, NamedTuple
 
+from voxora_core import LiveRecognition
+from voxora_core.segmentation import merge_fragments
 from voxora_core.vad import SileroVAD
 
 from .stream import BYTES_PER_MS, _audible, segments, speech_level
@@ -301,7 +303,7 @@ def split(
     )
 
 
-def transcribe(session, source):
+def transcribe(session, source, *, revision=None):
     """Compute shared audio after queue drops, using only consumed windows."""
     previous_end = 0
     proposal = None
@@ -346,14 +348,25 @@ def transcribe(session, source):
                 timing.guard_ms = cost
                 timing.reused = candidate is not None
         proposal = None
-        if candidate is not None:
-            cues = session.commit_live(
-                candidate, timing=timing.inference if timing else None
-            )
-        else:
+        if candidate is None:
             normalized = speech_level(pcm)
             if timing:
                 timing.inference.prep_ms = (monotonic_ns() - timing.start_ns) / 1e6
+            if revision is not None:
+                candidate = session.recognize_live(
+                    normalized, offset, overlap_ms=overlap, timing=options.get("timing")
+                )
+        if candidate is None:
             cues = session.transcribe_pcm(normalized, offset, **options)
+        else:
+            if revision is not None:
+                if options.get("smart") or overlap:
+                    lang = candidate.language
+                    if lang != session.target:
+                        candidate = LiveRecognition(
+                            lang, tuple(merge_fragments(candidate.fragments, lang))
+                        )
+                candidate = revision.apply(item, candidate)
+            cues = session.commit_live(candidate, timing=options.get("timing"))
         previous_end = offset + len(pcm) // BYTES_PER_MS
         yield item, overlap, cues

@@ -23,6 +23,10 @@ def draft_source(recognition: LiveRecognition) -> str:
         return ""
     text = leading_clause(recognition.fragments[0][2])
     if recognition.language == "en":
+        # A cut word such as "tele..." can become a convincing but wrong
+        # noun. Keep any earlier complete clause, otherwise wait for more.
+        if text.endswith("..."):
+            return ""
         text = text.rstrip(".…")
         # Masked word fragments frequently come from unfinished consonants.
         # Wait for a full decode. Never rewrite the recognized final words.

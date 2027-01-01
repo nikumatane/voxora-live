@@ -9,6 +9,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from time import monotonic_ns
 
+from .continuation import CaptionRevision
 from .overlay import Overlay, draft_source, leading_clause
 from .signal_status import SignalStatus
 from .speech import DEFAULT_OVERLAP_MS, Phrase, split, transcribe
@@ -35,15 +36,15 @@ def helper(*args, timed=False):
                 child.kill()
 
 
-def _preview_windows(pipeline, phrases, panel, bilingual):
+def _preview_windows(pipeline, phrases, panel, bilingual, revision):
     """Keep one tentative reading out of cue history and the overlap clock."""
-    index = 1
+    index = draft_id = 1
     pending = None
     for item in phrases:
         if pending and item.offset_ms != pending.offset_ms:
             # The live queue dropped the matching final under load.
             if pending.shown_ns:
-                panel.show(index, "", phase="cancel")
+                panel.show(draft_id, "", phase="cancel")
             pending = None
         if isinstance(item, Phrase) and item.reason == "preview":
             yield item
@@ -56,19 +57,31 @@ def _preview_windows(pipeline, phrases, panel, bilingual):
                 speech_level(item.pcm), item.offset_ms, draft=True
             )
             decoded = monotonic_ns()
-            # A partial phrase must not be completed from the previous
-            # caption. Direct translation still applies the active glossary.
+            # Keep the same temporary ID until we know if the previous
+            # caption should be replaced. A separate final clears it too.
+            draft_id = index
             source = draft_source(recognition)
+            combined = None
+            if revision and revision.adjacent(item):
+                draft_id = index - 1
+                if source and recognition.language == "en":
+                    combined = revision.combine(
+                        item, recognition.fragments[0][1], source
+                    )
+                    if combined:
+                        source = combined[2]
             target = source
             if source and recognition.language != pipeline.target:
-                target = leading_clause(pipeline.translate_text(source))
+                target = pipeline.translate_text(source)
+                if not combined:
+                    target = leading_clause(target)
             done = monotonic_ns()
             shown = None
             if target:
                 if not bilingual:
                     source = ""
                 panel.show(
-                    index, target, source if source != target else "", phase="draft"
+                    draft_id, target, source if source != target else "", phase="draft"
                 )
                 shown = monotonic_ns()
             pending = DraftTiming(
@@ -83,18 +96,32 @@ def _preview_windows(pipeline, phrases, panel, bilingual):
         before = panel.index
         yield item
         if pending and pending.shown_ns and panel.index == before:
-            panel.show(index, "", phase="cancel")
+            panel.show(draft_id, "", phase="cancel")
         pending = None
         index += 1
     if pending and pending.shown_ns:
-        panel.show(index, "", phase="cancel")
+        panel.show(draft_id, "", phase="cancel")
 
 
-def render(pipeline, phrases, *, bilingual, overlay=None, monitor=None, status=None):
+def render(
+    pipeline,
+    phrases,
+    *,
+    bilingual,
+    overlay=None,
+    monitor=None,
+    status=None,
+    corrections=True,
+):
     panel = Overlay(overlay) if overlay else None
+    revision = None
     if panel and panel.structured and not panel.per_cue:
-        phrases = _preview_windows(pipeline, phrases, panel, bilingual)
-    for index, (item, shared, cues) in enumerate(transcribe(pipeline, phrases), 1):
+        if corrections and pipeline.context is True and pipeline.target != "en":
+            revision = CaptionRevision()
+        phrases = _preview_windows(pipeline, phrases, panel, bilingual, revision)
+    windows = transcribe(pipeline, phrases, revision=revision)
+    for index, (item, shared, cues) in enumerate(windows, 1):
+        joined = bool(revision and revision.joined)
         timing = item.timing if monitor else None
         count = 0
         sources, targets = [], []
@@ -109,6 +136,8 @@ def render(pipeline, phrases, *, bilingual, overlay=None, monitor=None, status=N
                 "end_ms": cue.end_ms,
                 "target_text": cue.target_text,
             }
+            if joined and count == 1:
+                data["replace_previous"] = True
             if bilingual:
                 data["source_text"] = cue.source_text
             print(json.dumps(data, ensure_ascii=False), flush=True)
@@ -137,7 +166,7 @@ def render(pipeline, phrases, *, bilingual, overlay=None, monitor=None, status=N
             start = monotonic_ns() if timing else 0
             if timing:
                 timing.overlay_write_ns = monotonic_ns()
-            panel.show(index, "  ".join(targets), "  ".join(sources))
+            panel.show(index - int(joined), "  ".join(targets), "  ".join(sources))
             if timing:
                 timing.output_ms += (monotonic_ns() - start) / 1e6
         if timing:
@@ -157,6 +186,8 @@ def render(pipeline, phrases, *, bilingual, overlay=None, monitor=None, status=N
                 if draft and draft.shown_ns:
                     first = draft.shown_ns
                 record.update(
+                    joined=joined,
+                    voice_start_ms=item.voice_start_ms,
                     onset_to_first_ms=(first - timing.voice_ns) / 1e6
                     + item.voice_end_ms
                     - item.voice_start_ms,
@@ -408,6 +439,7 @@ def main(argv=None):
                     bilingual=args.bilingual,
                     overlay=overlay,
                     status=status,
+                    corrections=long_preview,
                 )
             if not args.stdin and capture.wait() != 0:
                 raise RuntimeError("macOS audio capture stopped")
