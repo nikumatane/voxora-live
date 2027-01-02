@@ -65,6 +65,7 @@ def phrases(
     longer: bool = False,
     flush_idle: bool = False,
     long_preview: bool = False,
+    early_preview: bool = False,
 ) -> Iterator[Phrase]:
     """Keep speech-gated pre-roll and recycle audio only at forced boundaries.
 
@@ -176,9 +177,15 @@ def phrases(
             # Let an uninterrupted speaker finish after the old hard cut.
             # Only extend a window with a provisional display, never an
             # overlapping continuation which needs word-level deduplication.
-            extend = False
+            extra = None
             if long_preview and not continuation and speaking:
-                if voiced == PREVIEW_STEPS:
+                if early_preview and voiced == 41:
+                    # Probe without changing pause, overlap or the hard limit.
+                    extra = "early"
+                elif early_preview and voiced in (92, 152) and not guarded:
+                    # Bound the extra work to two probes in sustained speech.
+                    extra = "grow" if voiced == 92 else "refine"
+                elif voiced == PREVIEW_STEPS:
                     prefix = extended = True
                 elif voiced == 112:
                     # Give a withheld prefix one more chance on long speech.
@@ -186,7 +193,7 @@ def phrases(
                 elif voiced == 128 and not guarded:
                     # Only uninterrupted speech gets an optional extension.
                     # The consumer skips it unless the first draft can grow.
-                    extend = True
+                    extra = "extend"
             probe = agreement and draft and speaking and voiced == 28
             if confirmed:
                 # Earlier, stricter trials. Count only speech, not pre-roll or gaps.
@@ -214,7 +221,7 @@ def phrases(
             if (
                 early
                 or prefix
-                or extend
+                or extra
                 or probe
                 or (
                     voiced >= 3
@@ -231,7 +238,7 @@ def phrases(
                     trial,
                     position // BYTES_PER_MS,
                     last_voice,
-                    "extend" if extend else reason,
+                    extra or reason,
                     voice_start_ms=onset,
                 )
             continue
@@ -280,6 +287,7 @@ def split(
     timed=False,
     conversational=False,
     long_preview=False,
+    early_preview=False,
 ):
     if vad == "rms":
         source = segments(stream, threshold)
@@ -307,10 +315,11 @@ def split(
         adaptive=conversational,
         conversational=conversational,
         long_preview=long_preview,
+        early_preview=early_preview,
     )
 
 
-def transcribe(session, source, *, revision=None):
+def transcribe(session, source, *, revision=None, preview=None):
     """Compute shared audio after queue drops, using only consumed windows."""
     previous_end = 0
     proposal = None
@@ -374,6 +383,11 @@ def transcribe(session, source, *, revision=None):
                             lang, tuple(merge_fragments(candidate.fragments, lang))
                         )
                 candidate = revision.apply(item, candidate)
-            cues = session.commit_live(candidate, timing=options.get("timing"))
+            update = preview.final_callback(candidate) if preview else None
+            cues = session.commit_live(
+                candidate,
+                timing=options.get("timing"),
+                **({"on_update": update} if update else {}),
+            )
         previous_end = offset + len(pcm) // BYTES_PER_MS
         yield item, overlap, cues

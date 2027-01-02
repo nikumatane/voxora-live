@@ -17,11 +17,11 @@ def emit(**event):
 
 @dataclass(slots=True)
 class DraftTiming:
-    offset_ms: int
-    shown_ns: int | None
-    asr_ms: float
-    mt_ms: float
-    extended_ns: int | None = None
+    asr_ms: float = 0.0
+    mt_ms: float = 0.0
+    writes: list[int] = field(default_factory=list)
+    streamed: int = 0
+    early: bool = False
 
 
 @dataclass(slots=True)

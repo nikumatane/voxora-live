@@ -11,11 +11,12 @@ from pathlib import Path
 from time import monotonic_ns
 
 from .continuation import CaptionRevision
-from .overlay import Overlay, draft_source, extension_source, leading_clause
+from .overlay import Overlay
+from .preview import SPECULATIVE, LivePreview
 from .signal_status import SignalStatus
-from .speech import DEFAULT_OVERLAP_MS, Phrase, split, transcribe
-from .stream import latest, speech_level
-from .timing import DraftTiming, Monitor, emit
+from .speech import DEFAULT_OVERLAP_MS, split, transcribe
+from .stream import latest
+from .timing import Monitor, emit
 
 
 @contextmanager
@@ -37,116 +38,6 @@ def helper(*args, timed=False):
                 child.kill()
 
 
-def _preview_windows(pipeline, phrases, panel, bilingual, revision):
-    """Keep one tentative reading out of cue history and the overlap clock."""
-    index = draft_id = 1
-    pending = None
-    extension = None
-    for item in phrases:
-        if pending and item.offset_ms != pending.offset_ms:
-            # The live queue dropped the matching final under load.
-            if pending.shown_ns:
-                panel.show(draft_id, "", phase="cancel")
-            pending = None
-        if isinstance(item, Phrase) and item.reason == "preview":
-            yield item
-            continue
-        if isinstance(item, Phrase) and item.reason in ("draft", "extend"):
-            if item.reason == "extend":
-                if not extension or not pending or not pending.shown_ns:
-                    continue
-            elif pending and pending.shown_ns:
-                continue
-            start = monotonic_ns()
-            recognition = pipeline.recognize_live(
-                speech_level(item.pcm), item.offset_ms, draft=True
-            )
-            decoded = monotonic_ns()
-            if item.reason == "extend":
-                prefix, first = extension
-                extension = None
-                pending.asr_ms += (decoded - start) / 1e6
-                source = draft_source(recognition)
-                suffix = (
-                    extension_source(prefix, source)
-                    if recognition.language == "en"
-                    else ""
-                )
-                if suffix:
-                    extra = leading_clause(pipeline.translate_text(suffix))
-                    pending.mt_ms += (monotonic_ns() - decoded) / 1e6
-                    if not extra:
-                        continue
-                    panel.show(
-                        draft_id,
-                        f"{first}，{extra}",
-                        source if bilingual else "",
-                        phase="draft",
-                    )
-                    pending.extended_ns = monotonic_ns()
-                continue
-            # Keep the same temporary ID until we know if the previous
-            # caption should be replaced. A separate final clears it too.
-            draft_id = index
-            source = draft_source(recognition)
-            combined = None
-            if revision and revision.adjacent(item):
-                draft_id = index - 1
-                if source and recognition.language == "en":
-                    combined = revision.combine(
-                        item, recognition.fragments[0][1], source
-                    )
-                    if combined:
-                        source = combined[2]
-            extension = None
-            target = source
-            if source and recognition.language != pipeline.target:
-                target = pipeline.translate_text(source)
-                if not combined:
-                    first = leading_clause(target)
-                    # A coordinated action cut short by the first decode can
-                    # grow in place. Only append after both languages have a
-                    # boundary. Never extend a cross-window correction.
-                    left, conjunction, _ = source.partition(" and ")
-                    if (
-                        recognition.language == "en"
-                        and pipeline.target == "zh"
-                        and pending is None
-                        and conjunction
-                        and len(left.split()) >= 4
-                        and target.startswith(first + "，")
-                    ):
-                        extension = (source, first)
-                        source = left
-                    target = first
-            done = monotonic_ns()
-            shown = None
-            if target:
-                if not bilingual:
-                    source = ""
-                panel.show(
-                    draft_id, target, source if source != target else "", phase="draft"
-                )
-                shown = monotonic_ns()
-            pending = DraftTiming(
-                item.offset_ms,
-                shown,
-                (decoded - start) / 1e6 + (pending.asr_ms if pending else 0),
-                (done - decoded) / 1e6 + (pending.mt_ms if pending else 0),
-            )
-            continue
-        if pending and item.timing:
-            item.timing.draft = pending
-        before = panel.index
-        yield item
-        if pending and pending.shown_ns and panel.index == before:
-            panel.show(draft_id, "", phase="cancel")
-        pending = None
-        index += 1
-    if pending and pending.shown_ns:
-        panel.show(draft_id, "", phase="cancel")
-
-
 def render(
     pipeline,
     phrases,
@@ -158,12 +49,13 @@ def render(
     corrections=True,
 ):
     panel = Overlay(overlay) if overlay else None
-    revision = None
+    revision = preview = None
     if panel and panel.structured and not panel.per_cue:
         if corrections and pipeline.context is True and pipeline.target != "en":
             revision = CaptionRevision()
-        phrases = _preview_windows(pipeline, phrases, panel, bilingual, revision)
-    windows = transcribe(pipeline, phrases, revision=revision)
+        preview = LivePreview(pipeline, panel, bilingual, revision)
+        phrases = preview.windows(phrases)
+    windows = transcribe(pipeline, phrases, revision=revision, preview=preview)
     for index, (item, shared, cues) in enumerate(windows, 1):
         joined = bool(revision and revision.joined)
         timing = item.timing if monitor else None
@@ -227,16 +119,15 @@ def render(
                 # List layouts send each cue immediately. overlay_write_ns
                 # points to the last one, so use the first cue's timestamp.
                 first = timing.first_ns if panel.per_cue else timing.overlay_write_ns
-                updates = []
-                if draft and draft.shown_ns:
-                    first = draft.shown_ns
-                    updates.append(first)
-                    if draft.extended_ns:
-                        updates.append(draft.extended_ns)
+                updates = list(draft.writes) if draft else []
+                if updates:
+                    first = updates[0]
                 updates.append(timing.overlay_write_ns)
                 record.update(
                     joined=joined,
                     draft_updates=len(updates) - 1,
+                    streamed_updates=draft.streamed if draft else 0,
+                    early_draft=bool(draft and draft.early),
                     longest_draft_gap_ms=max(
                         ((end - start) / 1e6 for start, end in pairwise(updates)),
                         default=None,
@@ -474,6 +365,9 @@ def main(argv=None):
                     low_latency=args.low_latency,
                     timed=timed,
                     long_preview=long_preview,
+                    early_preview=long_preview
+                    and pipeline.target == "zh"
+                    and pipeline.source in (None, "en"),
                 )
                 if timed:
                     emit(event="splitter", vad_load_ms=(monotonic_ns() - start) / 1e6)
@@ -485,9 +379,7 @@ def main(argv=None):
                         phrases,
                         on_drop=monitor.drop if monitor else None,
                         on_idle=status.tick if status else None,
-                        speculative=(
-                            lambda item: item.reason in ("draft", "preview", "extend")
-                        )
+                        speculative=(lambda item: item.reason in SPECULATIVE)
                         if long_preview
                         else None,
                     ),
